@@ -82,7 +82,7 @@ async function parseWithGroqLlama(apiKey: string, reqBody: Record<string, unknow
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${apiKey}` },
     body: JSON.stringify({
-      model: 'llama-3.3-70b-versatile',
+      model: 'openai/gpt-oss-120b',
       temperature: 0,
       response_format: { type: 'json_object' },
       messages: [
