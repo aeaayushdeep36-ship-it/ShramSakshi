@@ -1,0 +1,59 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>ShramSakshi — Voice-First Work &amp; Wage Evidence Vault for India</title>
+  <style>
+    :root { --canvas: #F8F7F4; --ink: #14171A; --amber: #D97706; --green: #15803D; --slate: #475569; --border: #E3DFD7; }
+    * { box-sizing: border-box; }
+    body { margin: 0; font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif; background: var(--canvas); color: var(--ink); line-height: 1.55; }
+    main { max-width: 780px; margin: 0 auto; padding: 36px 20px 64px; }
+    .kicker { font-size: 12px; font-weight: 800; letter-spacing: 0.08em; text-transform: uppercase; color: var(--amber); }
+    h1 { font-size: 36px; line-height: 1.1; margin: 8px 0 12px; letter-spacing: -0.02em; }
+    .lead { font-size: 18px; color: var(--slate); margin: 0 0 24px; }
+    .cta-row { display: flex; flex-wrap: wrap; gap: 12px; margin-bottom: 28px; }
+    .btn { display: inline-block; padding: 14px 22px; border-radius: 12px; font-weight: 800; text-decoration: none; font-size: 16px; }
+    .btn-primary { background: var(--amber); color: #FFF; }
+    .btn-secondary { background: var(--ink); color: var(--canvas); }
+    .card { background: #FFF; border: 1px solid var(--border); border-radius: 14px; padding: 20px; margin-bottom: 16px; }
+    h2 { font-size: 18px; margin: 0 0 10px; }
+    ol, ul { margin: 0; padding-left: 20px; }
+    li { margin-bottom: 6px; }
+    footer { margin-top: 32px; font-size: 13px; color: var(--slate); border-top: 1px solid var(--border); padding-top: 16px; }
+  </style>
+</head>
+<body>
+  <main>
+    <div class="kicker">India Runs on Voice · Track 01 Civic Services</div>
+    <h1>ShramSakshi (श्रमसाक्षी)</h1>
+    <p class="lead">Push-to-talk voice work diary &amp; tamper-evident legal evidence vault for India's informal construction workers. Offline-first Android app, ₹0 to use.</p>
+
+    <div class="cta-row">
+      <a class="btn btn-primary" href="#download-apk">⬇ Download Android APK (arm64)</a>
+      <a class="btn btn-secondary" href="/verify/">🔐 Labour Officer Hash-Chain Verifier</a>
+    </div>
+
+    <section class="card" id="download-apk">
+      <h2>1-Minute Android Install Guide (No Play Store Needed)</h2>
+      <ol>
+        <li>Download the signed <code>shramsakshi-release.apk</code> from our Cloudflare R2 release bucket (replace link after first CI tag push).</li>
+        <li>Tap the downloaded APK → if Android asks, allow <strong>Install unknown apps</strong> for your browser/Files app.</li>
+        <li>If Google Play Protect shows an unverified developer prompt (normal for direct sideloads), tap <strong>More details → Install anyway</strong>.</li>
+        <li>Open <strong>ShramSakshi</strong>, pick your language, and allow Microphone &amp; Location permissions.</li>
+      </ol>
+    </section>
+
+    <section class="card">
+      <h2>DPDP 2025 Privacy Commitment</h2>
+      <ul>
+        <li><strong>Worker-owned local vault:</strong> All daily logs, voice clips, and raw GPS coordinates live locally on the worker's phone in SQLite.</li>
+        <li><strong>Zero surveillance:</strong> No background GPS tracking, no always-on microphone, and no Aadhaar collection.</li>
+        <li><strong>Asymmetric visibility:</strong> Contractors never see raw GPS coordinates, other work sites, private voice notes, or BSA §63(4) claim packets.</li>
+      </ul>
+    </section>
+
+    <footer>ShramSakshi — Built for India's construction workforce · Aligned with BSA 2023 §63(4), BOCW Act 1996, Code on Wages &amp; OSHWC Rules 2026, and DPDP Rules 2025.</footer>
+  </main>
+</body>
+</html>

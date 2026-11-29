@@ -1,0 +1,129 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>ShramSakshi — Officer Hash-Chain &amp; ECDSA Receipt Verifier</title>
+  <style>
+    :root { --canvas: #F8F7F4; --ink: #14171A; --green: #15803D; --green-soft: #DCFCE7; --crimson: #B91C1C; --crimson-soft: #FEE2E2; --slate: #475569; --border: #E3DFD7; }
+    * { box-sizing: border-box; }
+    body { margin: 0; font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif; background: var(--canvas); color: var(--ink); line-height: 1.5; }
+    main { max-width: 900px; margin: 0 auto; padding: 28px 20px 64px; }
+    h1 { font-size: 26px; margin: 0 0 6px; }
+    .sub { color: var(--slate); margin: 0 0 18px; font-size: 14px; }
+    textarea { width: 100%; min-height: 180px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; padding: 12px; border: 2px solid var(--border); border-radius: 10px; background: #FFF; }
+    button { margin-top: 10px; background: var(--ink); color: #FFF; border: 0; padding: 12px 20px; border-radius: 10px; font-size: 15px; font-weight: 800; cursor: pointer; }
+    .banner { margin-top: 16px; padding: 14px 16px; border-radius: 12px; font-weight: 800; font-size: 15px; display: none; }
+    .ok { background: var(--green-soft); color: var(--green); border: 1.5px solid var(--green); }
+    .bad { background: var(--crimson-soft); color: var(--crimson); border: 1.5px solid var(--crimson); }
+    table { width: 100%; border-collapse: collapse; margin-top: 16px; background: #FFF; font-size: 12px; }
+    th, td { border: 1px solid var(--border); padding: 8px; text-align: left; }
+    th { background: var(--ink); color: #FFF; }
+    code { font-size: 11px; }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>🔐 ShramSakshi Officer Verification Dashboard</h1>
+    <p class="sub">100% client-side cryptographic audit (runs in your browser via Web Crypto API — zero server trust required). Paste a worker's exported <code>shramsakshi.claim.v1</code> JSON below to verify every SHA-256 chain link and ECDSA P-256 server timestamp receipt.</p>
+
+    <textarea id="jsonInput" placeholder='Paste exported ShramSakshi Claim JSON here...'></textarea>
+    <br />
+    <button id="verifyBtn">Verify SHA-256 Hash Chain &amp; ECDSA Receipts</button>
+
+    <div id="verdict" class="banner"></div>
+    <div id="tableWrap"></div>
+  </main>
+
+  <script>
+    function canonicalJson(obj) {
+      if (obj === null || typeof obj !== 'object') return JSON.stringify(obj);
+      if (Array.isArray(obj)) return '[' + obj.map(canonicalJson).join(',') + ']';
+      const keys = Object.keys(obj).sort();
+      return '{' + keys.map((k) => JSON.stringify(k) + ':' + canonicalJson(obj[k])).join(',') + '}';
+    }
+
+    async function sha256Hex(str) {
+      const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(str));
+      return Array.from(new Uint8Array(buf)).map((b) => b.toString(16).padStart(2, '0')).join('');
+    }
+
+    async function verifyEcdsaReceipt(entryHash, serverReceiptAt, sigB64, publicKeyJwk) {
+      if (!serverReceiptAt || !sigB64 || !publicKeyJwk) return 'NONE';
+      try {
+        const key = await crypto.subtle.importKey('jwk', publicKeyJwk, { name: 'ECDSA', namedCurve: 'P-256' }, false, ['verify']);
+        const sigBytes = Uint8Array.from(atob(sigB64), (c) => c.charCodeAt(0));
+        const msg = new TextEncoder().encode(`${entryHash}|${serverReceiptAt}`);
+        const valid = await crypto.subtle.verify({ name: 'ECDSA', hash: 'SHA-256' }, key, sigBytes, msg);
+        return valid ? 'VALID' : 'INVALID';
+      } catch {
+        return 'INVALID';
+      }
+    }
+
+    document.getElementById('verifyBtn').addEventListener('click', async () => {
+      const verdict = document.getElementById('verdict');
+      const wrap = document.getElementById('tableWrap');
+      verdict.style.display = 'block';
+      try {
+        const doc = JSON.parse(document.getElementById('jsonInput').value);
+        const entries = Array.isArray(doc.entries) ? doc.entries : [];
+        let prev = 'GENESIS';
+        let firstBad = -1;
+        let rows = '';
+
+        for (let i = 0; i < entries.length; i++) {
+          const e = entries[i];
+          const payload = {
+            deal_id: e.deal_id,
+            work_date: e.work_date,
+            checkin_at: e.checkin_at ?? null,
+            checkout_at: e.checkout_at ?? null,
+            spoken_hours: e.spoken_hours,
+            geofence_mins: e.geofence_mins ?? null,
+            half_day: e.half_day ? 1 : 0,
+            overtime_hours: e.overtime_hours ?? 0,
+            kharchi_amount: e.kharchi_amount ?? 0,
+            verification_tier: e.verification_tier,
+            mismatch_flag: e.mismatch_flag ? 1 : 0,
+            net_earned: e.net_earned,
+            raw_transcript: e.raw_transcript,
+          };
+          const expected = await sha256Hex(`${prev}|${canonicalJson(payload)}|${e.audio_sha256}`);
+          const hashOk = e.prev_hash === prev && e.entry_hash === expected;
+          if (!hashOk && firstBad === -1) firstBad = i;
+          const rcpt = await verifyEcdsaReceipt(e.entry_hash, e.server_receipt_at, e.server_receipt_sig, doc.public_key_jwk);
+          prev = e.entry_hash;
+
+          rows += `<tr>
+            <td>${i + 1}</td>
+            <td>${e.work_date}</td>
+            <td>${e.spoken_hours}h / GPS ${e.geofence_mins ?? '-'}m</td>
+            <td>₹${e.net_earned} / Kharchi ₹${e.kharchi_amount}</td>
+            <td>${e.verification_tier}</td>
+            <td style="color:${hashOk ? '#15803D' : '#B91C1C'};font-weight:800">${hashOk ? '✔ INTACT' : '✖ TAMPERED'}</td>
+            <td>${rcpt}</td>
+          </tr>`;
+        }
+
+        if (firstBad === -1) {
+          verdict.className = 'banner ok';
+          verdict.textContent = `✔ CHAIN INTACT — All ${entries.length} entries verified cleanly (BSA §63(4) integrity confirmed).`;
+        } else {
+          verdict.className = 'banner bad';
+          verdict.textContent = `✖ TAMPER DETECTED — Chain broken starting at entry #${firstBad + 1}.`;
+        }
+
+        wrap.innerHTML = `<table>
+          <thead><tr><th>#</th><th>Date</th><th>Hours / GPS</th><th>Earned / Kharchi</th><th>Tier</th><th>SHA-256 Chain</th><th>ECDSA Receipt</th></tr></thead>
+          <tbody>${rows}</tbody>
+        </table>`;
+      } catch (err) {
+        verdict.className = 'banner bad';
+        verdict.textContent = 'Invalid JSON input: ' + err.message;
+        wrap.innerHTML = '';
+      }
+    });
+  </script>
+</body>
+</html>
