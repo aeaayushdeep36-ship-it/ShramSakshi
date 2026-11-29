@@ -36,3 +36,9 @@ Thumbs.db
 npm-debug.*
 yarn-debug.*
 yarn-error.*
+
+# wrangler files
+.wrangler
+.dev.vars*
+!.dev.vars.example
+!.env.example

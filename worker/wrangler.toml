@@ -7,9 +7,9 @@ binding = "DB"
 database_name = "shramsakshi-ledger"
 database_id = "7cbe81da-f770-4c42-b34b-01160372876a"
 
-[[r2_buckets]]
-binding = "AUDIO_BUCKET"
-bucket_name = "shramsakshi-evidence"
+# [[r2_buckets]]
+# binding = "AUDIO_BUCKET"
+# bucket_name = "shramsakshi-evidence"
 
 # Set secrets via Windows PowerShell (NEVER commit API keys):
 #   wrangler secret put GROQ_API_KEY
