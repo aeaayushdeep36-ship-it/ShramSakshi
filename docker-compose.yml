@@ -1,0 +1,38 @@
+# ShramSakshi — docker-compose.yml
+# Starts the full stack with one command:
+#   docker compose up --build
+#
+# Services:
+#   landing  → http://localhost:3000  (nginx — main app screen for judges)
+#   worker   → http://localhost:8787  (Cloudflare Worker via Wrangler dev, local D1)
+#
+# No secret keys required to start. If GROQ_API_KEY / GEMINI_API_KEY are not
+# set, the worker returns a "key not configured" message for those features.
+# The landing page and verifier tool always load with zero keys.
+
+services:
+  landing:
+    build:
+      context: ./landing
+      dockerfile: Dockerfile
+    container_name: shramsakshi-landing
+    ports:
+      - "3000:80"
+    restart: unless-stopped
+
+  worker:
+    build:
+      context: ./worker
+      dockerfile: Dockerfile
+    container_name: shramsakshi-worker
+    ports:
+      - "8787:8787"
+    environment:
+      # Optional — app starts and shows "key not set" message if absent
+      GROQ_API_KEY: ${GROQ_API_KEY:-}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      BHASHINI_USER_ID: ${BHASHINI_USER_ID:-}
+      BHASHINI_API_KEY: ${BHASHINI_API_KEY:-}
+      RECEIPT_PRIVATE_JWK: ${RECEIPT_PRIVATE_JWK:-}
+      RECEIPT_PUBLIC_JWK: ${RECEIPT_PUBLIC_JWK:-}
+    restart: unless-stopped
