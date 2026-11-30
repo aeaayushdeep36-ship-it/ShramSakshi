@@ -18,7 +18,7 @@ import type { GeoPoint } from '../engine/geofenceVerifier';
 export type PttPhase = 'IDLE' | 'RECORDING' | 'PROCESSING' | 'FOLLOWUP' | 'CONFIRM' | 'SAVING' | 'SAVED' | 'ERROR' | 'EDITING';
 
 export const MAX_RECORDING_MS = 15_000;
-export const PROCESSING_TIMEOUT_MS = 8_000;
+export const PROCESSING_TIMEOUT_MS = 10_000;
 
 /** Races an async PTT operation against a hard timeout so UI never hangs indefinitely. */
 export async function withPttTimeout<T>(

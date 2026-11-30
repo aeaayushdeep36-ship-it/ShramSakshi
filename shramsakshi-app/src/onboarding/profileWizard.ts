@@ -53,8 +53,8 @@ export type WizardAction =
 
 export const LOW_CONFIDENCE_GATE = 0.65;
 
-const NAME_LEAD = /^(mera\s+naam|mera|main|mai|metha|naam|mujhe|my\s+name\s+is|name)\s+/i;
-const NAME_TAIL = /\s+(hai|he|hun|hu|hoon|kyon?ki|ji)$/i;
+const NAME_LEAD = /^(मेरा\s*नाम|मेरा|नाम|मैं|मै|मुझे|mera\s+naam|mera|main|mai|metha|naam|mujhe|my\s+name\s+is|name)\s+/i;
+const NAME_TAIL = /\s+(है।?|हूँ।?|हूं।?|जी।?|hai|he|hun|hu|hoon|kyon?ki|ji)$/i;
 const PHONE_SKIP = /(nahi|nahin|no|skip|dena\s*nahi|nahi\s+dena|\u0928\u0939\u0940\u0902|\u0928\u0939\u0940|\u0928\u093e|\u091b\u094b\u0921\u093c\u094b|\u0938\u094d\u0915\u093f\u092a|\u0928\u0915\u094b|\u0928\u093e\u0939\u0940)/i;
 
 const DIGIT_WORDS: Record<string, string> = {
@@ -123,11 +123,11 @@ export function wizardResult(state: WizardState): WizardResult | null {
 }
 
 function cleanName(text: string): string {
-  let s = text.trim().replace(/\s+/g, ' ');
+  let s = text.trim().replace(/^[।.,!?\s]+|[।.,!?\s]+$/g, '').replace(/\s+/g, ' ');
   let prev = '';
   while (s !== prev) {
     prev = s;
-    s = s.replace(NAME_LEAD, '').replace(NAME_TAIL, '').trim();
+    s = s.replace(NAME_LEAD, '').replace(NAME_TAIL, '').trim().replace(/^[।.,!?\s]+|[।.,!?\s]+$/g, '');
   }
   return s;
 }

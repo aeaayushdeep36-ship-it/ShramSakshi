@@ -166,7 +166,7 @@ export default function WorkerHomeScreen() {
   // AppState + unmount cleanup so mic never hangs on background/notification
   useEffect(() => {
     const sub = AppState.addEventListener('change', (next) => {
-      if (next !== 'active' && (listeningRef.current || state.phase === 'RECORDING' || state.phase === 'PROCESSING')) {
+      if (next === 'background' && (listeningRef.current || state.phase === 'RECORDING' || state.phase === 'PROCESSING')) {
         listeningRef.current = false;
         clearWatchdog();
         recognizer.current?.destroy();

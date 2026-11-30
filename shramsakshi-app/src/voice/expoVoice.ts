@@ -1,11 +1,16 @@
 /**
  * App-side implementations of the voice/session interfaces.
  *
- * Includes both real-device Samsung Android fixes verified on hardware:
- *  1. Uses `requestPermissionsAsync()` (real Android RECORD_AUDIO) instead of iOS-only
- *     `requestSpeechRecognizerPermissionsAsync()`.
- *  2. Keeps accepting `result` and `audioend` events during the post-stop() grace loop
- *     so short spoken phrases are never dropped on PTT release.
+ * Samsung Android verified fixes (v1.1.2):
+ *  1. SessionId guard — every `await` checks the guard so a stale session
+ *     from a previous press can never restart after a permission dialog pause.
+ *  2. expo-audio AudioRecorder as PRIMARY recorder for the online path —
+ *     ExpoSpeechRecognitionModule is kept for offline fallback but runs
+ *     WITHOUT `recordingOptions: { persist: true }` which broke Samsung One UI.
+ *  3. Permission check-before-request — `getPermissionsAsync()` first; only
+ *     calls `requestPermissionsAsync()` when permission is NOT yet granted; if
+ *     a dialog had to be shown the start() returns false immediately so the
+ *     ReactHost pause/resume cycle can never destroy a live recognizer.
  */
 
 import * as Speech from 'expo-speech';
@@ -45,10 +50,30 @@ export const expoVoiceIo: VoiceIo = {
   async transcribeFile(audioUri, locale) {
     if (!activeWorkerClient?.enabled) return null;
     try {
-      const base64 = await FileSystem.readAsStringAsync(audioUri, { encoding: FileSystem.EncodingType.Base64 });
-      const mimeType = audioUri.toLowerCase().endsWith('.wav') ? 'audio/wav' : 'audio/mp4';
+      // Normalize URI — some devices emit bare paths without file:// scheme
+      const normalized =
+        audioUri.startsWith('file://') || audioUri.startsWith('content://')
+          ? audioUri
+          : `file://${audioUri}`;
+      const base64 = await FileSystem.readAsStringAsync(normalized, {
+        encoding: FileSystem.EncodingType.Base64,
+      });
+      if (!base64 || base64.length < 200) {
+        console.warn('[ShramSakshiVoice] Empty/too-short audio capture', {
+          normalized,
+          len: base64?.length ?? 0,
+        });
+        return null;
+      }
+      const lower = normalized.toLowerCase();
+      const mimeType = lower.endsWith('.wav')
+        ? 'audio/wav'
+        : lower.endsWith('.webm')
+        ? 'audio/webm'
+        : 'audio/mp4';
       return await activeWorkerClient.transcribeBase64(base64, locale, mimeType);
-    } catch {
+    } catch (err) {
+      console.warn('[ShramSakshiVoice] transcribeFile failed', err);
       return null;
     }
   },
@@ -86,8 +111,13 @@ export class LiveRecognizer {
   private gotFinal = false;
   private hadError = false;
   private subs: Sub[] = [];
-  private fallbackRecorder: InstanceType<typeof AudioModule.AudioRecorder> | null = null;
+  /** Primary AudioRecorder (online path). */
+  private primaryRecorder: InstanceType<typeof AudioModule.AudioRecorder> | null = null;
+  /** Timestamp when primary recorder started, for short-tap guard. */
+  private startedAtMs = 0;
   private onError?: (message: string) => void;
+  /** Monotonically incrementing session counter — prevents stale async callbacks. */
+  private sessionId = 0;
 
   async isAvailable(): Promise<boolean> {
     try {
@@ -97,31 +127,18 @@ export class LiveRecognizer {
     }
   }
 
-  private async startFallbackRecorder(): Promise<boolean> {
-    try {
-      const perm = await AudioModule.requestRecordingPermissionsAsync();
-      if (!perm.granted) return false;
-      await AudioModule.setAudioModeAsync({ allowsRecording: true, playsInSilentMode: true });
-      const rec = new AudioModule.AudioRecorder(RecordingPresets.LOW_QUALITY);
-      await rec.prepareToRecordAsync();
-      rec.record();
-      this.fallbackRecorder = rec;
-      return true;
-    } catch {
-      this.fallbackRecorder = null;
-      return false;
-    }
-  }
-
-  private cleanupFallback(): void {
-    const fb = this.fallbackRecorder;
-    this.fallbackRecorder = null;
-    if (fb) {
-      fb.stop().catch(() => {});
+  private cleanupPrimary(): void {
+    const pr = this.primaryRecorder;
+    this.primaryRecorder = null;
+    if (pr) {
+      pr.stop().catch(() => {});
     }
   }
 
   async start(locale: string, onPartial?: (text: string) => void, audioFileUri?: string): Promise<boolean> {
+    // Increment session so any in-flight start() from a previous press becomes stale.
+    const mySession = ++this.sessionId;
+
     this.finalText = null;
     this.confidence = -1;
     this.audioUri = null;
@@ -129,33 +146,113 @@ export class LiveRecognizer {
     this.accepting = true;
     this.gotFinal = false;
     this.hadError = false;
-    this.cleanupFallback();
+    this.cleanupPrimary();
     this.attach(onPartial);
+
+    // ── Permission: check first, only request if needed ──────────────────────
     try {
-      const perm = await ExpoSpeechRecognitionModule.requestPermissionsAsync();
-      if (!perm.granted) {
-        this.active = false;
+      const existing = await ExpoSpeechRecognitionModule.getPermissionsAsync();
+      if (mySession !== this.sessionId || !this.active) {
         this.accepting = false;
         this.detach();
         return false;
       }
+      if (!existing.granted) {
+        const requested = await ExpoSpeechRecognitionModule.requestPermissionsAsync();
+        // A dialog was shown — ReactHost will have paused; bail out immediately.
+        if (mySession !== this.sessionId || !this.active) {
+          this.accepting = false;
+          this.detach();
+          return false;
+        }
+        if (!requested.granted) {
+          this.active = false;
+          this.accepting = false;
+          this.detach();
+          return false;
+        }
+      }
+    } catch {
+      // If permission APIs are unavailable (simulator/Jest) fall through.
+    }
+
+    if (mySession !== this.sessionId || !this.active) {
+      this.accepting = false;
+      this.detach();
+      return false;
+    }
+
+    // ── Online path: expo-audio AudioRecorder as PRIMARY ─────────────────────
+    if (activeWorkerClient?.enabled && !audioFileUri) {
+      try {
+        // Check mic permission without showing a dialog first.
+        const micPerm = await AudioModule.getRecordingPermissionsAsync();
+        if (mySession !== this.sessionId || !this.active) {
+          this.accepting = false;
+          this.detach();
+          return false;
+        }
+        if (!micPerm.granted) {
+          const requested = await AudioModule.requestRecordingPermissionsAsync();
+          // Dialog was shown — bail out.
+          if (mySession !== this.sessionId || !this.active) {
+            this.accepting = false;
+            this.detach();
+            return false;
+          }
+          if (!requested.granted) {
+            this.active = false;
+            this.accepting = false;
+            this.detach();
+            return false;
+          }
+        }
+
+        await AudioModule.setAudioModeAsync({ allowsRecording: true, playsInSilentMode: true });
+        if (mySession !== this.sessionId || !this.active) {
+          this.accepting = false;
+          this.detach();
+          return false;
+        }
+
+        const rec = new AudioModule.AudioRecorder(RecordingPresets.HIGH_QUALITY);
+        await rec.prepareToRecordAsync();
+        if (mySession !== this.sessionId || !this.active) {
+          rec.stop().catch(() => {});
+          this.accepting = false;
+          this.detach();
+          return false;
+        }
+        rec.record();
+        this.startedAtMs = Date.now();
+        this.primaryRecorder = rec;
+        return true;
+      } catch (err) {
+        console.warn('[ShramSakshiVoice] Primary AudioRecorder failed, falling through to offline', err);
+        this.cleanupPrimary();
+        // Fall through to offline ESR path below.
+      }
+    }
+
+    if (mySession !== this.sessionId || !this.active) {
+      this.accepting = false;
+      this.detach();
+      return false;
+    }
+
+    // ── Offline / fallback path: ExpoSpeechRecognitionModule ─────────────────
+    // Note: NO `recordingOptions: { persist: true }` — it breaks Samsung One UI audio piping.
+    try {
       ExpoSpeechRecognitionModule.start({
         lang: locale,
         interimResults: true,
         maxAlternatives: 3,
-        ...(audioFileUri
-          ? { audioSource: { uri: audioFileUri } }
-          : { recordingOptions: { persist: true } }),
+        ...(audioFileUri ? { audioSource: { uri: audioFileUri } } : {}),
       });
       return true;
     } catch {
       this.accepting = false;
       this.detach();
-      if (!audioFileUri) {
-        const fbOk = await this.startFallbackRecorder();
-        this.active = fbOk;
-        return fbOk;
-      }
       this.active = false;
       return false;
     }
@@ -203,17 +300,32 @@ export class LiveRecognizer {
   async stop(): Promise<TranscriptResult | null> {
     if (!this.active) return null;
     this.active = false;
-    if (this.fallbackRecorder) {
-      const fb = this.fallbackRecorder;
-      this.fallbackRecorder = null;
+
+    // ── Primary AudioRecorder stop (online path) ──────────────────────────────
+    if (this.primaryRecorder) {
+      const pr = this.primaryRecorder;
+      this.primaryRecorder = null;
       try {
-        await fb.stop();
-        if (fb.uri) this.audioUri = fb.uri;
+        // Short-tap guard: discard clips shorter than 250 ms (accidental taps).
+        if (Date.now() - this.startedAtMs < 250) {
+          pr.stop().catch(() => {});
+          this.accepting = false;
+          this.detach();
+          return null;
+        }
+        await pr.stop();
+        if (pr.uri) this.audioUri = pr.uri;
       } catch {
         // ignore stop race
       }
+      this.accepting = false;
+      this.detach();
+      // Return null — processCapture() will read audioUri via getAudioUri() and
+      // send it to Groq Whisper via transcribeFile().
       return null;
     }
+
+    // ── Offline ESR stop ──────────────────────────────────────────────────────
     try {
       ExpoSpeechRecognitionModule.stop();
     } catch {
@@ -240,7 +352,7 @@ export class LiveRecognizer {
     this.active = false;
     this.accepting = false;
     this.detach();
-    this.cleanupFallback();
+    this.cleanupPrimary();
     try {
       ExpoSpeechRecognitionModule.abort();
     } catch {

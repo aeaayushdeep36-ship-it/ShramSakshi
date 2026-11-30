@@ -124,7 +124,7 @@ export default function DealSetupScreen() {
 
   useEffect(() => {
     const sub = AppState.addEventListener('change', (next) => {
-      if (next !== 'active' && (listeningRef.current || thinking)) {
+      if (next === 'background' && (listeningRef.current || thinking)) {
         listeningRef.current = false;
         clearWatchdog();
         recognizer.current?.destroy();

@@ -111,4 +111,30 @@ describe('voice onboarding wizard — zero typed characters', () => {
     expect(extractPhoneDigits('nine eight seven six five four three two one zero')).toBe('9876543210');
     expect(extractPhoneDigits('nahi dena')).toBe('');
   });
+
+  test('cleanName strips Devanagari lead/tail phrases (Fix 5)', () => {
+    // Devanagari "मेरा नाम आयुष है।" → "आयुष"
+    let s = initWizard('hi');
+    s = say(s, 'मेरा नाम आयुष है।');
+    expect(s.step).toBe('TRADE');
+    expect(s.fields.name).toBe('आयुष');
+
+    // Romanised "mera naam Aayush hai" → "Aayush"
+    s = initWizard('hi');
+    s = say(s, 'mera naam Aayush hai');
+    expect(s.step).toBe('TRADE');
+    expect(s.fields.name).toBe('Aayush');
+
+    // Bare name with no lead/tail → unchanged
+    s = initWizard('hi');
+    s = say(s, 'Aayush');
+    expect(s.step).toBe('TRADE');
+    expect(s.fields.name).toBe('Aayush');
+
+    // Devanagari with Danda punctuation "नाम रमेश।" → "रमेश"
+    s = initWizard('hi');
+    s = say(s, 'नाम रमेश।');
+    expect(s.step).toBe('TRADE');
+    expect(s.fields.name).toBe('रमेश');
+  });
 });

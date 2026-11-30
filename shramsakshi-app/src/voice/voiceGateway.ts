@@ -19,7 +19,7 @@ import type { CaptureOutcome, GatewayConfig, TranscriptResult, VoiceIo } from '.
 
 export { CONFIDENCE_THRESHOLD as CONFIDENCE_GATE };
 
-export const DEFAULT_CLOUD_TIMEOUT_MS = 5500;
+export const DEFAULT_CLOUD_TIMEOUT_MS = 8000;
 
 export function normalizeConfidence(c: number | undefined | null): number {
   if (c === undefined || c === null || !Number.isFinite(c) || c < 0) return 0.9;

@@ -38,7 +38,10 @@ export class WorkerClient {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ audioBase64, locale, mimeType }),
       });
-      if (!res.ok) return null;
+      if (!res.ok) {
+        console.warn('[ShramSakshiVoice] /v1/transcribe HTTP error', res.status, await res.text().catch(() => ''));
+        return null;
+      }
       const data = (await res.json()) as { text?: string; confidence?: number };
       if (!data.text) return null;
       return { text: data.text, confidence: typeof data.confidence === 'number' ? data.confidence : 0.9, source: 'CLOUD' };
@@ -55,7 +58,10 @@ export class WorkerClient {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(req),
       });
-      if (!res.ok) return null;
+      if (!res.ok) {
+        console.warn('[ShramSakshiVoice] /v1/transcribe HTTP error', res.status, await res.text().catch(() => ''));
+        return null;
+      }
       return (await res.json()) as RawSemanticPayload;
     } catch {
       return null;
@@ -70,7 +76,10 @@ export class WorkerClient {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ entry_hash: entryHash, profile_id: profileId, device_id: deviceId }),
       });
-      if (!res.ok) return null;
+      if (!res.ok) {
+        console.warn('[ShramSakshiVoice] /v1/transcribe HTTP error', res.status, await res.text().catch(() => ''));
+        return null;
+      }
       const data = (await res.json()) as ServerReceiptResponse;
       if (!data.server_receipt_at || !data.server_receipt_sig) return null;
       return data;

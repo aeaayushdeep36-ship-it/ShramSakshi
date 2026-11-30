@@ -171,7 +171,7 @@ export default function ProfileSetupScreen() {
   // AppState + unmount cleanup so mic never gets stuck
   useEffect(() => {
     const sub = AppState.addEventListener('change', (nextState) => {
-      if (nextState !== 'active' && (listeningRef.current || thinking)) {
+      if (nextState === 'background' && (listeningRef.current || thinking)) {
         listeningRef.current = false;
         clearWatchdog();
         recognizer.current?.destroy();
