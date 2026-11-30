@@ -26,7 +26,8 @@ import { COLORS } from '@/src/ui/theme';
 import { ShramSakshiEmblem, TricolorRibbon } from '@/src/ui/CivicHeader';
 import type { LanguageCode } from '@/src/i18n';
 
-const DEFAULT_WORKER_URL = process.env.EXPO_PUBLIC_WORKER_URL ?? '';
+const DEFAULT_WORKER_URL =
+  process.env.EXPO_PUBLIC_WORKER_URL || 'https://shramsakshi-worker.lookingforit.workers.dev';
 
 function BrandedSplash() {
   const pulse = useSharedValue(1);

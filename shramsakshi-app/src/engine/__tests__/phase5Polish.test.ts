@@ -31,9 +31,9 @@ function makeTestDriver() {
 }
 
 describe('Phase 5 Polish — Anti-Hang PTT, Deal Ack, Mismatch Alerts & Photo', () => {
-  it('1. PTT Anti-Hang: 15s watchdog constant, AppState RESET, and 6s timeout guard', async () => {
+  it('1. PTT Anti-Hang: 15s watchdog constant, AppState RESET, and 8s timeout guard', async () => {
     expect(MAX_RECORDING_MS).toBe(15_000);
-    expect(PROCESSING_TIMEOUT_MS).toBe(6_000);
+    expect(PROCESSING_TIMEOUT_MS).toBe(8_000);
 
     let s = pttReducer(initPtt(), { type: 'PRESS' });
     expect(s.phase).toBe('RECORDING');

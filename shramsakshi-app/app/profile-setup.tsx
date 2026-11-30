@@ -38,6 +38,8 @@ export default function ProfileSetupScreen() {
   const [wizard, setWizard] = useState<WizardState>(() => initWizard(lang));
   const [listening, setListening] = useState(false);
   const [thinking, setThinking] = useState(false);
+  const [partial, setPartial] = useState<string | null>(null);
+  const [captureError, setCaptureError] = useState<string | null>(null);
   const [manual, setManual] = useState({ name: '', trade: '', phone: '' });
   const [createdProfileId, setCreatedProfileId] = useState<string | null>(null);
   const [photoUri, setPhotoUri] = useState<string | null>(null);
@@ -47,6 +49,7 @@ export default function ProfileSetupScreen() {
 
   const recognizer = useRef<LiveRecognizer | null>(null);
   const listeningRef = useRef(false);
+  const pressSequence = useRef<Promise<void> | null>(null);
   const watchdogRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const spokenStep = useRef<string>('');
 
@@ -84,6 +87,7 @@ export default function ProfileSetupScreen() {
   const speakError = useCallback(
     (reason: 'LOW_CONFIDENCE' | 'NO_SPEECH' | 'MIC_DENIED') => {
       const msg = reason === 'LOW_CONFIDENCE' ? t(lang, 'err_low_confidence') : t(lang, 'err_no_speech');
+      setCaptureError(msg);
       expoVoiceIo.speak(msg, ttsLocale).catch(() => {});
     },
     [lang, ttsLocale],
@@ -93,7 +97,9 @@ export default function ProfileSetupScreen() {
     if (!listeningRef.current) return;
     listeningRef.current = false;
     clearWatchdog();
+    if (pressSequence.current) await pressSequence.current.catch(() => {});
     setListening(false);
+    setPartial(null);
     setThinking(true);
     const rec = recognizer.current;
     const locale = getLanguage(lang).asrLocale;
@@ -101,11 +107,13 @@ export default function ProfileSetupScreen() {
     const guarded = await withPttTimeout(
       (async () => {
         const live = await (rec?.stop() ?? Promise.resolve(null));
+        const audioUri = rec?.getAudioUri() ?? undefined;
         return processCapture({
           io: expoVoiceIo,
           config: { workerConfigured },
           locale,
           liveResult: live,
+          audioUri,
         });
       })(),
       PROCESSING_TIMEOUT_MS,
@@ -117,30 +125,47 @@ export default function ProfileSetupScreen() {
       speakError(guarded.timedOut ? 'NO_SPEECH' : (guarded.value.reason ?? 'NO_SPEECH'));
       return;
     }
-    setWizard((w) =>
-      wizardReducer(w, { type: 'UTTERANCE', text: guarded.value.transcript, confidence: guarded.value.confidence }),
-    );
-  }, [clearWatchdog, lang, speakError, workerConfigured]);
+    setCaptureError(null);
+    setWizard((w) => {
+      const next = wizardReducer(w, { type: 'UTTERANCE', text: guarded.value.transcript, confidence: guarded.value.confidence });
+      if (next.error) {
+        const msg = next.error === 'LOW_CONFIDENCE' ? t(lang, 'err_low_confidence') : t(lang, 'err_no_speech');
+        expoVoiceIo.speak(msg, ttsLocale).catch(() => {});
+      }
+      return next;
+    });
+  }, [clearWatchdog, lang, speakError, ttsLocale, workerConfigured]);
 
-  const startCapture = useCallback(async () => {
+  const startCapture = useCallback(() => {
     if (listeningRef.current) return;
-    if (!recognizer.current) recognizer.current = new LiveRecognizer();
-    const rec = recognizer.current;
-    const locale = getLanguage(lang).asrLocale;
     expoVoiceIo.stopSpeaking().catch(() => {});
-    const demoUri = __DEV__ ? await consumeDemoAudio() : null;
-    const started = await rec.start(locale, undefined, demoUri ?? undefined).catch(() => false);
-    if (!started) {
-      speakError('NO_SPEECH');
-      return;
-    }
     listeningRef.current = true;
     setListening(true);
+    setPartial(null);
+    setCaptureError(null);
     clearWatchdog();
     watchdogRef.current = setTimeout(() => {
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning).catch(() => {});
       stopCapture().catch(() => {});
     }, MAX_RECORDING_MS);
+
+    const seq = (async () => {
+      if (!recognizer.current) recognizer.current = new LiveRecognizer();
+      const rec = recognizer.current;
+      const locale = getLanguage(lang).asrLocale;
+      const demoUri = __DEV__ ? await consumeDemoAudio() : null;
+      const started = await rec.start(locale, (p) => setPartial(p), demoUri ?? undefined).catch(() => false);
+      if (!started) {
+        listeningRef.current = false;
+        clearWatchdog();
+        setListening(false);
+        setPartial(null);
+        speakError('NO_SPEECH');
+      }
+    })();
+    pressSequence.current = seq.finally(() => {
+      pressSequence.current = null;
+    });
   }, [clearWatchdog, lang, speakError, stopCapture]);
 
   // AppState + unmount cleanup so mic never gets stuck
@@ -315,11 +340,12 @@ export default function ProfileSetupScreen() {
 
   // ---- Voice wizard path ----------------------------------------------------
   const errorText =
-    wizard.error === 'LOW_CONFIDENCE'
+    captureError ??
+    (wizard.error === 'LOW_CONFIDENCE'
       ? t(lang, 'err_low_confidence')
-      : wizard.error === 'BAD_PHONE'
+      : wizard.error
         ? t(lang, 'err_no_speech')
-        : null;
+        : null);
 
   return (
     <View style={styles.root}>
@@ -331,6 +357,11 @@ export default function ProfileSetupScreen() {
       <ScrollView contentContainerStyle={styles.body}>
         <Card accentColor={COLORS.amber}>
           <Text style={styles.question}>{wizardQuestion(wizard)}</Text>
+          {partial ? (
+            <View style={{ marginTop: 8 }}>
+              <Pill fg={COLORS.civicIndigo} bg={COLORS.amberSoft} text={`🎙 “${partial}”`} />
+            </View>
+          ) : null}
           {wizard.lastHeard ? (
             <View style={{ marginTop: 8 }}>
               <Pill fg={COLORS.slate} bg={COLORS.slateSoft} text={`“${wizard.lastHeard}”`} />
@@ -344,7 +375,7 @@ export default function ProfileSetupScreen() {
             mode={listening ? 'RECORDING' : thinking ? 'PROCESSING' : 'IDLE'}
             idleLabel={t(lang, 'hold_to_speak')}
             processingLabel={t(lang, 'thinking')}
-            onStart={() => { startCapture().catch(() => {}); }}
+            onStart={() => { startCapture(); }}
             onStop={() => { stopCapture().catch(() => {}); }}
           />
         </View>

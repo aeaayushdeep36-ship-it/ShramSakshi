@@ -29,6 +29,7 @@ export default function DealSetupScreen() {
   const [fields, setFields] = useState({ contractorName: '', siteName: '', dailyRate: '', otRate: '' });
   const [listening, setListening] = useState(false);
   const [thinking, setThinking] = useState(false);
+  const [partial, setPartial] = useState<string | null>(null);
   const [heard, setHeard] = useState<string | null>(null);
   const [sitePoint, setSitePoint] = useState<{ lat: number; lon: number } | null>(null);
   const [pinning, setPinning] = useState(false);
@@ -36,6 +37,7 @@ export default function DealSetupScreen() {
 
   const recognizer = useRef<LiveRecognizer | null>(null);
   const listeningRef = useRef(false);
+  const pressSequence = useRef<Promise<void> | null>(null);
   const watchdogRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
@@ -54,14 +56,23 @@ export default function DealSetupScreen() {
     if (!listeningRef.current) return;
     listeningRef.current = false;
     clearWatchdog();
+    if (pressSequence.current) await pressSequence.current.catch(() => {});
     setListening(false);
+    setPartial(null);
     setThinking(true);
     const rec = recognizer.current;
 
     const guarded = await withPttTimeout(
       (async () => {
         const live = await (rec?.stop() ?? Promise.resolve(null));
-        return processCapture({ io: expoVoiceIo, config: { workerConfigured }, locale: asrLocale, liveResult: live });
+        const audioUri = rec?.getAudioUri() ?? undefined;
+        return processCapture({
+          io: expoVoiceIo,
+          config: { workerConfigured },
+          locale: asrLocale,
+          liveResult: live,
+          audioUri,
+        });
       })(),
       PROCESSING_TIMEOUT_MS,
       () => rec?.destroy(),
@@ -82,23 +93,33 @@ export default function DealSetupScreen() {
     }));
   }, [asrLocale, clearWatchdog, lang, ttsLocale, workerConfigured]);
 
-  const startCapture = useCallback(async () => {
+  const startCapture = useCallback(() => {
     if (listeningRef.current) return;
-    if (!recognizer.current) recognizer.current = new LiveRecognizer();
-    const rec = recognizer.current;
     expoVoiceIo.stopSpeaking().catch(() => {});
-    const started = await rec.start(asrLocale).catch(() => false);
-    if (!started) {
-      expoVoiceIo.speak(t(lang, 'err_no_speech'), ttsLocale).catch(() => {});
-      return;
-    }
     listeningRef.current = true;
     setListening(true);
+    setPartial(null);
     clearWatchdog();
     watchdogRef.current = setTimeout(() => {
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning).catch(() => {});
       stopCapture().catch(() => {});
     }, MAX_RECORDING_MS);
+
+    const seq = (async () => {
+      if (!recognizer.current) recognizer.current = new LiveRecognizer();
+      const rec = recognizer.current;
+      const started = await rec.start(asrLocale, (p) => setPartial(p)).catch(() => false);
+      if (!started) {
+        listeningRef.current = false;
+        clearWatchdog();
+        setListening(false);
+        setPartial(null);
+        expoVoiceIo.speak(t(lang, 'err_no_speech'), ttsLocale).catch(() => {});
+      }
+    })();
+    pressSequence.current = seq.finally(() => {
+      pressSequence.current = null;
+    });
   }, [asrLocale, clearWatchdog, lang, stopCapture, ttsLocale]);
 
   useEffect(() => {
@@ -188,6 +209,11 @@ export default function DealSetupScreen() {
       <ScrollView contentContainerStyle={s.body}>
         <Card accentColor={COLORS.amber}>
           <Text style={s.example}>“Naya kaam shuru, thekedar Ramesh, site Laxmi Nagar, din ka saat sau”</Text>
+          {partial ? (
+            <View style={{ marginTop: 8 }}>
+              <Pill fg={COLORS.civicIndigo} bg={COLORS.amberSoft} text={`🎙 “${partial}”`} />
+            </View>
+          ) : null}
           {heard ? (
             <View style={{ marginTop: 8 }}>
               <Pill fg={COLORS.slate} bg={COLORS.slateSoft} text={`“${heard}”`} />
@@ -200,7 +226,7 @@ export default function DealSetupScreen() {
             mode={listening ? 'RECORDING' : thinking ? 'PROCESSING' : 'IDLE'}
             idleLabel={t(lang, 'hold_to_speak')}
             processingLabel={t(lang, 'thinking')}
-            onStart={() => { startCapture().catch(() => {}); }}
+            onStart={() => { startCapture(); }}
             onStop={() => { stopCapture().catch(() => {}); }}
           />
         </View>

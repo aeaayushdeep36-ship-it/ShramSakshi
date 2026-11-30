@@ -100,8 +100,9 @@ async function parseWithGroqLlama(apiKey: string, reqBody: Record<string, unknow
 
 async function transcribeWithGroq(apiKey: string, audioBase64: string, mimeType: string, locale: string): Promise<{ text: string; confidence: number } | null> {
   const bin = Uint8Array.from(atob(audioBase64), (c) => c.charCodeAt(0));
+  const ext = mimeType.includes('wav') ? 'wav' : mimeType.includes('webm') ? 'webm' : 'm4a';
   const form = new FormData();
-  form.append('file', new Blob([bin], { type: mimeType }), 'audio.m4a');
+  form.append('file', new Blob([bin], { type: mimeType }), `audio.${ext}`);
   form.append('model', 'whisper-large-v3-turbo');
   const lang = locale.split('-')[0];
   if (lang && lang !== 'bho') form.append('language', lang);
