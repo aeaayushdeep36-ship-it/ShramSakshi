@@ -126,6 +126,7 @@ export function VoiceOrb({
             disabled={disabled || mode === 'PROCESSING'}
             onPressIn={() => {
               if (mode === 'RECORDING') {
+                if (Date.now() - pressedAtRef.current < 250) return;
                 Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
                 onStop();
                 return;
@@ -137,13 +138,8 @@ export function VoiceOrb({
               }
             }}
             onPressOut={() => {
-              if (mode === 'RECORDING' && Date.now() - pressedAtRef.current > 400) {
+              if (mode === 'RECORDING' && Date.now() - pressedAtRef.current > 500) {
                 Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
-                onStop();
-              }
-            }}
-            onTouchCancel={() => {
-              if (mode === 'RECORDING') {
                 onStop();
               }
             }}

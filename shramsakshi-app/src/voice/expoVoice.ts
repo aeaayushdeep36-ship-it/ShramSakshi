@@ -130,14 +130,6 @@ export class LiveRecognizer {
     this.gotFinal = false;
     this.hadError = false;
     this.cleanupFallback();
-
-    if (!audioFileUri && !(await this.isAvailable())) {
-      const fbOk = await this.startFallbackRecorder();
-      this.active = fbOk;
-      this.accepting = false;
-      return fbOk;
-    }
-
     this.attach(onPartial);
     try {
       const perm = await ExpoSpeechRecognitionModule.requestPermissionsAsync();
