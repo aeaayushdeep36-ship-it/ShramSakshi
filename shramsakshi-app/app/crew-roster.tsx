@@ -3,7 +3,8 @@ import { StyleSheet, Text, View } from 'react-native';
 import { useFocusEffect, useRouter } from 'expo-router';
 import * as Print from 'expo-print';
 import * as Sharing from 'expo-sharing';
-import { ScrollScreen, H1, Card, BigButton, Pill, BottomTabBar } from '@/src/ui/blocks';
+import { CivicHeader } from '@/src/ui/CivicHeader';
+import { ScrollScreen, Card, BigButton, Pill, BottomTabBar } from '@/src/ui/blocks';
 import { COLORS } from '@/src/ui/theme';
 import { getDriver } from '@/src/db/appDb';
 import { listAllDeals, listContractorSafeLogs, type ContractorSafeLogRow, type DealRow } from '@/src/db/repository';
@@ -72,8 +73,13 @@ export default function CrewRosterScreen() {
 
   return (
     <View style={{ flex: 1, backgroundColor: COLORS.canvas }}>
+      <CivicHeader
+        title="Crew Roster (Toli)"
+        subtitle="Scoped strictly to your site — DPDP compliant"
+        rightLabel="⚙"
+        onRightPress={() => router.push('/settings')}
+      />
       <ScrollScreen>
-        <H1 text="Crew Roster (Toli)" sub="Scoped strictly to your site — DPDP compliant" />
 
         {crewList.length === 0 ? (
           <Card>

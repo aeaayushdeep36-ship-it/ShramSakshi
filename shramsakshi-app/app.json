@@ -22,7 +22,8 @@
       "permissions": [
         "RECORD_AUDIO",
         "ACCESS_FINE_LOCATION",
-        "ACCESS_COARSE_LOCATION"
+        "ACCESS_COARSE_LOCATION",
+        "CAMERA"
       ]
     },
     "web": {
@@ -47,7 +48,8 @@
       "expo-location",
       "expo-file-system",
       "expo-speech-recognition",
-      "expo-asset"
+      "expo-asset",
+      "expo-image-picker"
     ],
     "experiments": {
       "typedRoutes": true

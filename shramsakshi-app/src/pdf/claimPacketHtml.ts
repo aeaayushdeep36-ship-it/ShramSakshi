@@ -52,6 +52,7 @@ export interface WorkerPacketInput {
   workerName: string;
   workerTrade: string | null;
   workerPhone: string | null;
+  workerPhotoDataUri?: string | null;
   homeState?: string | null;
   bankAccount?: string | null;
   bankIfsc?: string | null;
@@ -94,12 +95,28 @@ export function buildWorkerClaimPacketHtml(input: WorkerPacketInput): string {
     ? `<span class="badge ok">INTACT — 0 Tampered Entries (${input.audit.entries} verified)</span>`
     : `<span class="badge warn">TAMPER DETECTED AT ENTRY #${input.audit.firstBrokenIndex ?? '?'}</span>`;
 
+  const photoHtml = input.workerPhotoDataUri
+    ? `<img src="${esc(input.workerPhotoDataUri)}" alt="Worker Photo" style="width:56px;height:56px;border-radius:8px;object-fit:cover;border:1px solid #CBD5E1;margin-right:12px;" />`
+    : '';
+  const primaryDeal = input.deals[0];
+  const dealAckStatus = primaryDeal?.contractor_ack_status ?? 'PENDING';
+  const dealAckHtml = primaryDeal
+    ? dealAckStatus === 'ACCEPTED'
+      ? `<span class="badge ok">Accepted by Thekedar ✓</span>`
+      : `<span class="badge">${esc(dealAckStatus)}</span>`
+    : '';
+
   return `<!DOCTYPE html>
 <html lang="en">
 <head><meta charset="utf-8" /><title>ShramSakshi Wage Claim & BOCW Dossier</title><style>${BASE_CSS}</style></head>
 <body>
-  <h1>ShramSakshi — मज़दूरी दावा एवं 90-दिन BOCW प्रमाण / Wage Claim &amp; 90-Day BOCW Dossier</h1>
-  <div style="font-size:11px;color:#475569">Generated: ${esc(input.generatedAtIso)} · Chain Integrity: ${chainBadge}</div>
+  <div style="display:flex;align-items:center;margin-bottom:6px;">
+    ${photoHtml}
+    <div style="flex:1">
+      <h1 style="margin:0">ShramSakshi — मज़दूरी दावा एवं 90-दिन BOCW प्रमाण / Wage Claim &amp; 90-Day BOCW Dossier</h1>
+      <div style="font-size:11px;color:#475569;margin-top:4px">Generated: ${esc(input.generatedAtIso)} · Chain Integrity: ${chainBadge} ${dealAckHtml}</div>
+    </div>
+  </div>
 
   <div class="meta">
     <div><div class="k">Worker / मज़दूर</div><div class="v">${esc(input.workerName)} (${esc(input.workerTrade ?? 'Construction Worker')})</div></div>
@@ -186,6 +203,7 @@ export function buildContractorComplianceHtml(args: {
   siteName: string;
   generatedAtIso: string;
   logs: ContractorSafeLogRow[];
+  workerPhotoDataUri?: string | null;
 }): string {
   const titles: Record<typeof args.formType, string> = {
     FORM_IX: 'FORM IX — Attendance Register-cum-Muster Roll (Code on Wages Central Rules, 2026)',
@@ -212,11 +230,19 @@ export function buildContractorComplianceHtml(args: {
     )
     .join('');
 
+  const photoHtml =
+    args.formType === 'FORM_XVI' && args.workerPhotoDataUri
+      ? `<img src="${esc(args.workerPhotoDataUri)}" alt="Worker Photo" style="width:48px;height:48px;border-radius:8px;object-fit:cover;border:1px solid #CBD5E1;margin-right:10px;" />`
+      : '';
+
   return `<!DOCTYPE html>
 <html lang="en">
 <head><meta charset="utf-8" /><title>${esc(titles[args.formType])}</title><style>${BASE_CSS}</style></head>
 <body>
-  <h1>${esc(titles[args.formType])}</h1>
+  <div style="display:flex;align-items:center;margin-bottom:6px;">
+    ${photoHtml}
+    <h1 style="flex:1;margin:0">${esc(titles[args.formType])}</h1>
+  </div>
   <div class="meta">
     <div><div class="k">Contractor / Thekedar</div><div class="v">${esc(args.contractorName)}</div></div>
     <div><div class="k">Site / Establishment</div><div class="v">${esc(args.siteName)}</div></div>

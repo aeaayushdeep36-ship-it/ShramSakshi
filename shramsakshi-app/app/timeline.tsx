@@ -3,7 +3,9 @@ import { StyleSheet, Text, TextInput, View } from 'react-native';
 import { useFocusEffect, useRouter } from 'expo-router';
 import { useApp } from '@/src/state/appContext';
 import { t } from '@/src/i18n';
-import { ScrollScreen, H1, Card, BigButton, Pill, BottomTabBar } from '@/src/ui/blocks';
+import { CivicHeader } from '@/src/ui/CivicHeader';
+import { SkeletonCard } from '@/src/ui/Skeleton';
+import { ScrollScreen, Card, BigButton, Pill, BottomTabBar } from '@/src/ui/blocks';
 import { COLORS, TIER_COLORS } from '@/src/ui/theme';
 import { expoSha256, getDriver } from '@/src/db/appDb';
 import {
@@ -36,6 +38,7 @@ export default function TimelineScreen() {
   const [settleMode, setSettleMode] = useState<'CASH' | 'UPI'>('UPI');
   const [upiRef, setUpiRef] = useState('');
   const [witnessBusyId, setWitnessBusyId] = useState<string | null>(null);
+  const [loading, setLoading] = useState(true);
 
   const reload = useCallback(async () => {
     if (!profile) return;
@@ -48,6 +51,7 @@ export default function TimelineScreen() {
     setDeals(d);
     setLogs([...l].reverse());
     setSettlements([...s].reverse());
+    setLoading(false);
   }, [profile]);
 
   useFocusEffect(
@@ -93,12 +97,16 @@ export default function TimelineScreen() {
 
   return (
     <View style={{ flex: 1, backgroundColor: COLORS.canvas }}>
+      <CivicHeader
+        title={t(lang, 'my_days')}
+        subtitle={`${logs.length} ${t(lang, 'bocw_progress')}`}
+        rightLabel={`⚙ ${t(lang, 'settings_title')}`}
+        onRightPress={() => router.push('/settings')}
+      />
       <ScrollScreen>
-        <H1 text={t(lang, 'my_days')} sub={`${logs.length} ${t(lang, 'bocw_progress')}`} />
-
         {/* Quick Cash / UPI Settlement Recorder */}
         {deals.length > 0 ? (
-          <Card>
+          <Card accentColor={COLORS.green}>
             <Text style={s.sectionTitle}>भुगतान दर्ज करें / Log Payment Received</Text>
             <View style={s.row}>
               <TextInput
@@ -130,7 +138,12 @@ export default function TimelineScreen() {
         ) : null}
 
         {/* Chronological Daily Logs */}
-        {logs.length === 0 ? (
+        {loading ? (
+          <>
+            <SkeletonCard lines={3} />
+            <SkeletonCard lines={3} />
+          </>
+        ) : logs.length === 0 ? (
           <Card>
             <Text style={s.empty}>No shifts logged yet. Use the big mic on Home to check in.</Text>
           </Card>
@@ -139,7 +152,11 @@ export default function TimelineScreen() {
             const tierColor = TIER_COLORS[log.verification_tier] ?? TIER_COLORS.SELF_LOGGED;
             const d = dealById.get(log.deal_id);
             return (
-              <Card key={log.id} style={log.mismatch_flag === 1 ? { borderColor: COLORS.crimson } : undefined}>
+              <Card
+                key={log.id}
+                accentColor={tierColor.fg}
+                style={log.mismatch_flag === 1 ? { borderColor: COLORS.crimson } : undefined}
+              >
                 <View style={s.headerRow}>
                   <Text style={s.dateText}>{log.work_date}</Text>
                   <Pill fg={tierColor.fg} bg={tierColor.bg} text={log.verification_tier.replace(/_/g, ' ')} />

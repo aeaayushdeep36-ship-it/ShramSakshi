@@ -1,17 +1,46 @@
-/** Reusable high-contrast building blocks (MASTER_PLAN §8.1 touch ergonomics). */
+/** Reusable UX4G 3.0 Civic-DPI building blocks (sunlight-readable, thumb-zone ergonomics). */
 
+import { useEffect } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, View, type StyleProp, type ViewStyle } from 'react-native';
+import Animated, {
+  Easing,
+  useAnimatedStyle,
+  useSharedValue,
+  withDelay,
+  withRepeat,
+  withSequence,
+  withSpring,
+  withTiming,
+} from 'react-native-reanimated';
 import * as Haptics from 'expo-haptics';
 import { COLORS, SIZES } from './theme';
 
-export function Card({ children, style }: { children: React.ReactNode; style?: StyleProp<ViewStyle> }) {
-  return <View style={[styles.card, style]}>{children}</View>;
+export function Card({
+  children,
+  style,
+  accentColor,
+}: {
+  children: React.ReactNode;
+  style?: StyleProp<ViewStyle>;
+  accentColor?: string;
+}) {
+  return (
+    <View
+      style={[
+        styles.card,
+        accentColor ? { borderLeftWidth: 4, borderLeftColor: accentColor } : null,
+        style,
+      ]}
+    >
+      {children}
+    </View>
+  );
 }
 
 interface BigButtonProps {
   label: string;
   onPress: () => void;
-  variant?: 'green' | 'crimson' | 'amber' | 'ink' | 'slate';
+  variant?: 'green' | 'crimson' | 'amber' | 'ink' | 'slate' | 'indigo' | 'teal';
   height?: number;
   disabled?: boolean;
   style?: StyleProp<ViewStyle>;
@@ -23,9 +52,18 @@ const VARIANT_COLORS: Record<NonNullable<BigButtonProps['variant']>, { fg: strin
   amber: { fg: '#FFFFFF', bg: COLORS.amber },
   ink: { fg: COLORS.canvas, bg: COLORS.ink },
   slate: { fg: COLORS.ink, bg: COLORS.slateSoft },
+  indigo: { fg: '#FFFFFF', bg: COLORS.civicIndigo },
+  teal: { fg: '#FFFFFF', bg: COLORS.teal },
 };
 
-export function BigButton({ label, onPress, variant = 'amber', height = SIZES.primaryAction, disabled, style }: BigButtonProps) {
+export function BigButton({
+  label,
+  onPress,
+  variant = 'amber',
+  height = SIZES.primaryAction,
+  disabled,
+  style,
+}: BigButtonProps) {
   const v = VARIANT_COLORS[variant];
   return (
     <Pressable
@@ -37,11 +75,13 @@ export function BigButton({ label, onPress, variant = 'amber', height = SIZES.pr
       }}
       style={({ pressed }) => [
         styles.bigButton,
-        { height, backgroundColor: v.bg, opacity: disabled ? 0.4 : pressed ? 0.85 : 1 },
+        { height, backgroundColor: v.bg, opacity: disabled ? 0.4 : pressed ? 0.86 : 1 },
         style,
       ]}
     >
-      <Text style={[styles.bigButtonText, { color: v.fg }]}>{label}</Text>
+      <Text style={[styles.bigButtonText, { color: v.fg }]} numberOfLines={2}>
+        {label}
+      </Text>
     </Pressable>
   );
 }
@@ -76,8 +116,7 @@ export function H1({ text, sub }: { text: string; sub?: string }) {
 }
 
 /**
- * High-contrast 90-day BOCW Progress Ring (zero native SVG dependency — pure RN
- * layered ring + numeric badge so it never breaks Expo prebuild or sunlight readability).
+ * Animated 90-day BOCW Progress Ring (pure RN layered ring + animated bar sweep).
  */
 export function BocwProgressRing({
   days,
@@ -90,9 +129,26 @@ export function BocwProgressRing({
 }) {
   const pct = Math.min(100, Math.round((days / target) * 100));
   const ringColor = days >= target ? COLORS.green : COLORS.amber;
+
+  const progressAnim = useSharedValue(0);
+  const ringScale = useSharedValue(0.92);
+
+  useEffect(() => {
+    progressAnim.value = withTiming(pct, { duration: 750, easing: Easing.out(Easing.cubic) });
+    ringScale.value = withSpring(1, { damping: 14, stiffness: 180 });
+  }, [pct, progressAnim, ringScale]);
+
+  const barStyle = useAnimatedStyle(() => ({
+    width: `${progressAnim.value}%`,
+  }));
+
+  const ringAnimStyle = useAnimatedStyle(() => ({
+    transform: [{ scale: ringScale.value }],
+  }));
+
   return (
     <View style={styles.ringRow}>
-      <View style={[styles.ringOuter, { borderColor: COLORS.slateSoft }]}>
+      <Animated.View style={[styles.ringOuter, { borderColor: COLORS.slateSoft }, ringAnimStyle]}>
         <View
           style={[
             styles.ringArc,
@@ -107,15 +163,73 @@ export function BocwProgressRing({
         />
         <Text style={styles.ringValue}>{days}</Text>
         <Text style={styles.ringSub}>/{target}</Text>
-      </View>
+      </Animated.View>
       <View style={styles.ringMeta}>
         <Text style={styles.ringTitle}>{`${days} / ${target} ${label}`}</Text>
         <View style={styles.barWrap}>
-          <View style={[styles.barFill, { width: `${pct}%`, backgroundColor: ringColor }]} />
+          <Animated.View style={[styles.barFill, { backgroundColor: ringColor }, barStyle]} />
         </View>
         <Text style={styles.ringPct}>{`${pct}% BOCW`}</Text>
       </View>
     </View>
+  );
+}
+
+/** 5-bar animated spoken waveform indicator for Readback bottom sheet. */
+export function SpeakingWaveform({ active = true }: { active?: boolean }) {
+  const delays = [0, 120, 240, 160, 80];
+  return (
+    <View style={styles.waveRow}>
+      {delays.map((d, i) => (
+        <WaveBar key={i} delay={d} active={active} />
+      ))}
+    </View>
+  );
+}
+
+function WaveBar({ delay, active }: { delay: number; active: boolean }) {
+  const h = useSharedValue(6);
+  useEffect(() => {
+    if (active) {
+      h.value = withDelay(
+        delay,
+        withRepeat(
+          withSequence(withTiming(22, { duration: 280 }), withTiming(6, { duration: 280 })),
+          -1,
+          false,
+        ),
+      );
+    } else {
+      h.value = withTiming(6, { duration: 150 });
+    }
+  }, [active, delay, h]);
+
+  const anim = useAnimatedStyle(() => ({ height: h.value }));
+  return <Animated.View style={[styles.waveBar, anim]} />;
+}
+
+/** Spring-animated Spoken Readback Bottom Sheet over dimmed backdrop. */
+export function ReadbackSheet({ children }: { children: React.ReactNode }) {
+  const translateY = useSharedValue(180);
+  const backdropOpacity = useSharedValue(0);
+
+  useEffect(() => {
+    backdropOpacity.value = withTiming(1, { duration: 200 });
+    translateY.value = withSpring(0, { damping: 18, stiffness: 220 });
+  }, [backdropOpacity, translateY]);
+
+  const sheetAnim = useAnimatedStyle(() => ({
+    transform: [{ translateY: translateY.value }],
+  }));
+
+  const backdropAnim = useAnimatedStyle(() => ({
+    opacity: backdropOpacity.value,
+  }));
+
+  return (
+    <Animated.View style={[styles.sheetBackdrop, backdropAnim]}>
+      <Animated.View style={[styles.sheetPanel, sheetAnim]}>{children}</Animated.View>
+    </Animated.View>
   );
 }
 
@@ -127,7 +241,7 @@ export interface TabItem {
   onPress: () => void;
 }
 
-/** Strictly capped 3-tab bottom navigation bar (DASHBOARD_SPEC §2.2 / §3.2). */
+/** Crisp white 3-tab bottom navigation bar with active saffron top indicator bar. */
 export function BottomTabBar({ tabs }: { tabs: TabItem[] }) {
   return (
     <View style={styles.tabBar}>
@@ -136,9 +250,13 @@ export function BottomTabBar({ tabs }: { tabs: TabItem[] }) {
           key={tab.key}
           accessibilityRole="tab"
           accessibilityState={{ selected: tab.active }}
-          onPress={tab.onPress}
+          onPress={() => {
+            Haptics.selectionAsync().catch(() => {});
+            tab.onPress();
+          }}
           style={[styles.tabBtn, tab.active && styles.tabBtnActive]}
         >
+          {tab.active ? <View style={styles.tabIndicator} /> : null}
           <Text style={[styles.tabIcon, tab.active && styles.tabTextActive]}>{tab.icon}</Text>
           <Text style={[styles.tabLabel, tab.active && styles.tabTextActive]} numberOfLines={1}>
             {tab.label}
@@ -156,6 +274,11 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: COLORS.border,
     padding: SIZES.space,
+    shadowColor: '#14171A',
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.06,
+    shadowRadius: 6,
+    elevation: 2,
   },
   bigButton: {
     borderRadius: SIZES.radius,
@@ -165,8 +288,9 @@ const styles = StyleSheet.create({
     paddingHorizontal: 14,
   },
   bigButtonText: {
-    fontSize: SIZES.fontBig - 8,
+    fontSize: 18,
     fontWeight: '800',
+    textAlign: 'center',
   },
   pill: {
     borderRadius: 999,
@@ -188,53 +312,88 @@ const styles = StyleSheet.create({
   scrollContent: {
     padding: SIZES.space,
     gap: 12,
-    paddingBottom: 96,
+    paddingBottom: 100,
   },
-  h1wrap: { gap: 4, marginTop: 6 },
+  h1wrap: { gap: 4, marginTop: 4 },
   h1: { fontSize: SIZES.fontBig - 2, fontWeight: '900', color: COLORS.ink },
   h1sub: { fontSize: SIZES.fontBody - 2, color: COLORS.slate, fontWeight: '600' },
   ringRow: { flexDirection: 'row', alignItems: 'center', gap: 14 },
   ringOuter: {
-    width: 72,
-    height: 72,
-    borderRadius: 36,
+    width: 74,
+    height: 74,
+    borderRadius: 37,
     borderWidth: 7,
     alignItems: 'center',
     justifyContent: 'center',
   },
   ringArc: {
     position: 'absolute',
-    width: 72,
-    height: 72,
-    borderRadius: 36,
+    width: 74,
+    height: 74,
+    borderRadius: 37,
     borderWidth: 7,
   },
-  ringValue: { fontSize: 20, fontWeight: '900', color: COLORS.ink, lineHeight: 22 },
-  ringSub: { fontSize: 11, fontWeight: '800', color: COLORS.slate },
+  ringValue: { fontSize: 21, fontWeight: '900', color: COLORS.ink, lineHeight: 23, fontVariant: ['tabular-nums'] },
+  ringSub: { fontSize: 11, fontWeight: '800', color: COLORS.slate, fontVariant: ['tabular-nums'] },
   ringMeta: { flex: 1, gap: 6 },
   ringTitle: { fontSize: 15, fontWeight: '800', color: COLORS.ink },
   barWrap: { height: 10, borderRadius: 999, backgroundColor: COLORS.slateSoft, overflow: 'hidden' },
   barFill: { height: 10, borderRadius: 999 },
   ringPct: { fontSize: 12, fontWeight: '800', color: COLORS.slate },
+  waveRow: { flexDirection: 'row', alignItems: 'center', gap: 4, height: 24 },
+  waveBar: { width: 4, borderRadius: 2, backgroundColor: COLORS.teal },
+  sheetBackdrop: {
+    position: 'absolute',
+    inset: 0,
+    backgroundColor: 'rgba(20, 23, 26, 0.35)',
+    justifyContent: 'flex-end',
+    padding: 12,
+    zIndex: 40,
+  },
+  sheetPanel: {
+    backgroundColor: COLORS.card,
+    borderRadius: 20,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+    padding: 18,
+    gap: 12,
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: -4 },
+    shadowOpacity: 0.16,
+    shadowRadius: 14,
+    elevation: 10,
+  },
   tabBar: {
     flexDirection: 'row',
     backgroundColor: COLORS.card,
     borderTopWidth: 1,
     borderColor: COLORS.border,
-    paddingVertical: 8,
+    paddingTop: 4,
+    paddingBottom: 10,
     paddingHorizontal: 8,
     gap: 6,
+    minHeight: 60,
   },
   tabBtn: {
     flex: 1,
     alignItems: 'center',
     justifyContent: 'center',
-    paddingVertical: 8,
+    paddingVertical: 6,
     borderRadius: 12,
-    minHeight: 54,
+    minHeight: 52,
+    position: 'relative',
   },
   tabBtnActive: {
-    backgroundColor: '#FEF3C7',
+    backgroundColor: COLORS.amberSoft,
+  },
+  tabIndicator: {
+    position: 'absolute',
+    top: -4,
+    left: '20%',
+    right: '20%',
+    height: 3,
+    borderRadius: 2,
+    backgroundColor: COLORS.amber,
   },
   tabIcon: { fontSize: 18, color: COLORS.slate },
   tabLabel: { fontSize: 12, fontWeight: '800', color: COLORS.slate, marginTop: 2 },

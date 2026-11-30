@@ -223,8 +223,10 @@ export default {
       } | null;
       if (!body?.profile_id || !Array.isArray(body.entries)) return json({ error: 'profile_id and entries[] required' }, 400);
       const syncedAt = new Date().toISOString();
+      let mismatchAlerts = 0;
       if (env.DB) {
         for (const e of body.entries) {
+          if (Number(e.mismatch_flag ?? 0) === 1) mismatchAlerts += 1;
           await env.DB.prepare(
             `INSERT OR REPLACE INTO synced_logs (
               id, profile_id, device_id, deal_id, work_date, entry_hash, prev_hash, audio_sha256,
@@ -251,7 +253,77 @@ export default {
             .run();
         }
       }
-      return json({ ok: true, synced: body.entries.length, synced_at: syncedAt });
+      return json({
+        ok: true,
+        synced: body.entries.length,
+        synced_at: syncedAt,
+        mismatch_alerts: mismatchAlerts,
+        alert_triggered: mismatchAlerts > 0,
+      });
+    }
+
+    if (request.method === 'POST' && url.pathname === '/v1/backup/photo') {
+      const body = (await request.json().catch(() => null)) as {
+        profile_id?: string;
+        photoBase64?: string;
+        mimeType?: string;
+      } | null;
+      if (!body?.profile_id || !body?.photoBase64) return json({ error: 'profile_id and photoBase64 required' }, 400);
+      const bin = Uint8Array.from(atob(body.photoBase64), (c) => c.charCodeAt(0));
+      if (bin.byteLength > 250 * 1024) return json({ error: 'Photo exceeds 250 KB limit' }, 413);
+      if (env.AUDIO_BUCKET) {
+        await env.AUDIO_BUCKET.put(`photos/${body.profile_id}.jpg`, bin, {
+          httpMetadata: { contentType: body.mimeType ?? 'image/jpeg' },
+        });
+      }
+      return json({ ok: true, stored_r2: Boolean(env.AUDIO_BUCKET) });
+    }
+
+    if (request.method === 'POST' && url.pathname === '/v1/deals/create') {
+      const body = (await request.json().catch(() => null)) as Record<string, unknown> | null;
+      if (!body?.id || !body?.profile_id || !body?.contractor_name || !body?.site_name) {
+        return json({ error: 'id, profile_id, contractor_name, site_name required' }, 400);
+      }
+      if (env.DB) {
+        await env.DB.prepare(
+          `INSERT OR REPLACE INTO deals (
+            id, profile_id, worker_name, contractor_name, site_name, daily_rate, overtime_rate,
+            contractor_ack_status, contractor_ack_at, created_at
+          ) VALUES (?,?,?,?,?,?,?,'PENDING',NULL,?)`,
+        )
+          .bind(
+            String(body.id),
+            String(body.profile_id),
+            String(body.worker_name ?? 'Worker'),
+            String(body.contractor_name),
+            String(body.site_name),
+            Number(body.daily_rate ?? 0),
+            Number(body.overtime_rate ?? 0),
+            String(body.created_at ?? new Date().toISOString()),
+          )
+          .run();
+      }
+      return json({ ok: true, contractor_ack_status: 'PENDING' });
+    }
+
+    if (request.method === 'POST' && url.pathname === '/v1/deals/ack') {
+      const body = (await request.json().catch(() => null)) as {
+        deal_id?: string;
+        status?: 'ACCEPTED' | 'DECLINED';
+        ack_at?: string;
+      } | null;
+      if (!body?.deal_id || (body.status !== 'ACCEPTED' && body.status !== 'DECLINED')) {
+        return json({ error: 'deal_id and valid status required' }, 400);
+      }
+      const ackAt = body.ack_at ?? new Date().toISOString();
+      if (env.DB) {
+        await env.DB.prepare(
+          `UPDATE deals SET contractor_ack_status = ?, contractor_ack_at = ? WHERE id = ?`,
+        )
+          .bind(body.status, ackAt, body.deal_id)
+          .run();
+      }
+      return json({ ok: true, deal_id: body.deal_id, status: body.status, ack_at: ackAt });
     }
 
     if (request.method === 'POST' && url.pathname === '/v1/backup/profile') {

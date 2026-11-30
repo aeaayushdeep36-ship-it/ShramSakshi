@@ -90,6 +90,7 @@ export class WorkerClient {
       prev_hash: string;
       audio_sha256: string;
       verification_tier: string;
+      mismatch_flag?: number;
       net_earned: number;
       kharchi_amount: number;
       created_at: string;
@@ -103,6 +104,57 @@ export class WorkerClient {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload),
+      });
+      return res.ok;
+    } catch {
+      return false;
+    }
+  }
+
+  async backupPhoto(profileId: string, photoBase64: string, mimeType = 'image/jpeg'): Promise<boolean> {
+    if (!this.enabled) return false;
+    try {
+      const res = await fetch(this.url('/v1/backup/photo'), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ profile_id: profileId, photoBase64, mimeType }),
+      });
+      return res.ok;
+    } catch {
+      return false;
+    }
+  }
+
+  async createDealRemote(payload: {
+    id: string;
+    profile_id: string;
+    worker_name: string;
+    contractor_name: string;
+    site_name: string;
+    daily_rate: number;
+    overtime_rate: number;
+    created_at: string;
+  }): Promise<boolean> {
+    if (!this.enabled) return false;
+    try {
+      const res = await fetch(this.url('/v1/deals/create'), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      return res.ok;
+    } catch {
+      return false;
+    }
+  }
+
+  async ackDealRemote(dealId: string, status: 'ACCEPTED' | 'DECLINED', ackAt: string): Promise<boolean> {
+    if (!this.enabled) return false;
+    try {
+      const res = await fetch(this.url('/v1/deals/ack'), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ deal_id: dealId, status, ack_at: ackAt }),
       });
       return res.ok;
     } catch {

@@ -1,20 +1,26 @@
 import { useCallback, useState } from 'react';
-import { Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Image, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import { useFocusEffect, useRouter } from 'expo-router';
 import { useApp } from '@/src/state/appContext';
 import { t } from '@/src/i18n';
-import { ScrollScreen, H1, Card, BigButton, Pill, BottomTabBar } from '@/src/ui/blocks';
+import { CivicHeader } from '@/src/ui/CivicHeader';
+import { SkeletonCard } from '@/src/ui/Skeleton';
+import { ScrollScreen, Card, BigButton, Pill, BottomTabBar } from '@/src/ui/blocks';
 import { COLORS, TIER_COLORS } from '@/src/ui/theme';
 import { expoSha256, getDriver } from '@/src/db/appDb';
 import {
+  acknowledgeDeal,
   listAllDeals,
   listAllSettlements,
+  listContractorMismatchAlerts,
   listContractorSafeLogs,
+  listPendingDealAcks,
   recordContractorKharchi,
   resolveUncontested,
   setContractorReview,
   type ContractorSafeLogRow,
   type DealRow,
+  type PendingDealAckRow,
 } from '@/src/db/repository';
 import { localDateStr } from '@/src/engine/util';
 
@@ -31,33 +37,52 @@ import { localDateStr } from '@/src/engine/util';
  */
 export default function ContractorScreen() {
   const router = useRouter();
-  const { lang, profile } = useApp();
+  const { lang, profile, workerConfigured, workerClient } = useApp();
   const [deals, setDeals] = useState<DealRow[]>([]);
+  const [pendingAcks, setPendingAcks] = useState<PendingDealAckRow[]>([]);
   const [selectedDealId, setSelectedDealId] = useState<string | undefined>(undefined);
   const [logs, setLogs] = useState<ContractorSafeLogRow[]>([]);
+  const [mismatchAlerts, setMismatchAlerts] = useState<ContractorSafeLogRow[]>([]);
   const [settledTotal, setSettledTotal] = useState(0);
   const [kharchiInput, setKharchiInput] = useState('');
   const [kharchiNotice, setKharchiNotice] = useState<string | null>(null);
+  const [loading, setLoading] = useState(true);
 
   const reload = useCallback(async () => {
     const drv = getDriver();
     await resolveUncontested(drv, new Date().toISOString()).catch(() => {});
-    const allDeals = await listAllDeals(drv);
+    const [allDeals, ackRows] = await Promise.all([listAllDeals(drv), listPendingDealAcks(drv)]);
     setDeals(allDeals);
+    setPendingAcks(ackRows);
     const activeId = selectedDealId ?? allDeals[0]?.id;
     if (!selectedDealId && activeId) setSelectedDealId(activeId);
-    const [safeLogs, settlements] = await Promise.all([
+    const [safeLogs, alerts, settlements] = await Promise.all([
       listContractorSafeLogs(drv, activeId),
+      listContractorMismatchAlerts(drv, activeId),
       listAllSettlements(drv, activeId),
     ]);
     setLogs(safeLogs);
+    setMismatchAlerts(alerts);
     setSettledTotal(settlements.reduce((acc, s) => acc + s.amount, 0));
+    setLoading(false);
   }, [selectedDealId]);
 
   useFocusEffect(
     useCallback(() => {
       reload().catch(() => {});
     }, [reload]),
+  );
+
+  const handleDealAck = useCallback(
+    async (dealId: string, status: 'ACCEPTED' | 'DECLINED') => {
+      const nowIso = new Date().toISOString();
+      await acknowledgeDeal(getDriver(), dealId, status, nowIso);
+      if (workerConfigured) {
+        workerClient.ackDealRemote(dealId, status, nowIso).catch(() => false);
+      }
+      await reload();
+    },
+    [reload, workerClient, workerConfigured],
   );
 
   const reviewEntry = useCallback(
@@ -80,7 +105,6 @@ export default function ContractorScreen() {
   const today = localDateStr(new Date());
   const todayLogs = logs.filter((l) => l.work_date === today);
   const pendingCheckouts = todayLogs.filter((l) => !l.checkout_at).length;
-  const pendingQueue = logs.filter((l) => l.contractor_review_status === 'PENDING' || l.mismatch_flag === 1);
 
   const grossEarned = logs.reduce((acc, l) => acc + l.net_earned, 0);
   const confirmedKharchi = logs.reduce((acc, l) => acc + (l.kharchi_confirmed === 1 ? l.kharchi_amount : 0), 0);
@@ -88,13 +112,32 @@ export default function ContractorScreen() {
 
   return (
     <View style={{ flex: 1, backgroundColor: COLORS.canvas }}>
+      <CivicHeader
+        title={t(lang, 'role_contractor')}
+        subtitle={`${profile?.name ?? 'Thekedar'} · Site Today`}
+        rightLabel={`⚙ ${t(lang, 'settings_title')}`}
+        onRightPress={() => router.push('/settings')}
+      />
       <ScrollScreen>
-        <View style={s.topRow}>
-          <H1 text={t(lang, 'role_contractor')} sub={profile?.name ?? 'Contractor'} />
-          <Pressable accessibilityRole="button" onPress={() => router.push('/settings')}>
-            <Text style={s.gear}>⚙ {t(lang, 'settings_title')}</Text>
-          </Pressable>
-        </View>
+        {/* Day-1 Worker Deal Acknowledgment Cards (Fix 3) */}
+        {pendingAcks.map((ack) => (
+          <Card key={ack.id} accentColor={COLORS.amber} style={{ borderColor: COLORS.amber }}>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12, marginBottom: 10 }}>
+              {ack.worker_photo_uri ? (
+                <Image source={{ uri: ack.worker_photo_uri }} style={{ width: 48, height: 48, borderRadius: 24 }} />
+              ) : null}
+              <View style={{ flex: 1 }}>
+                <Text style={s.label}>New Worker Deal Acknowledgment</Text>
+                <Text style={s.qTitle}>{`${ack.worker_name} (${ack.worker_trade ?? 'Worker'})`}</Text>
+                <Text style={s.sub}>{`${ack.site_name} · ₹${ack.daily_rate}/day · OT ₹${ack.overtime_rate}/hr`}</Text>
+              </View>
+            </View>
+            <View style={s.qBtns}>
+              <BigButton label="✔ Accept Worker" variant="green" height={50} style={{ flex: 1 }} onPress={() => handleDealAck(ack.id, 'ACCEPTED').catch(() => {})} />
+              <BigButton label="✖ Decline" variant="crimson" height={50} style={{ flex: 1 }} onPress={() => handleDealAck(ack.id, 'DECLINED').catch(() => {})} />
+            </View>
+          </Card>
+        ))}
 
         {/* Site selector chips (if multiple sites) */}
         {deals.length > 1 ? (
@@ -103,7 +146,7 @@ export default function ContractorScreen() {
               <Pressable
                 key={d.id}
                 onPress={() => setSelectedDealId(d.id)}
-                style={[s.chip, selectedDealId === d.id && { backgroundColor: COLORS.ink, borderColor: COLORS.ink }]}
+                style={[s.chip, selectedDealId === d.id && { backgroundColor: COLORS.civicIndigo, borderColor: COLORS.civicIndigo }]}
               >
                 <Text style={[s.chipText, selectedDealId === d.id && { color: '#FFF' }]}>{d.site_name}</Text>
               </Pressable>
@@ -111,33 +154,42 @@ export default function ContractorScreen() {
           </View>
         ) : null}
 
-        {/* 1 — Today's Site Headcount Card (Form IX) */}
-        <Card>
-          <Text style={s.label}>1. Today's Site Headcount (Form IX)</Text>
-          <View style={s.statRow}>
-            <View>
-              <Text style={s.bigNum}>{todayLogs.length}</Text>
-              <Text style={s.sub}>Checked In Today</Text>
-            </View>
-            <View>
-              <Text style={s.bigNumAmber}>{pendingCheckouts}</Text>
-              <Text style={s.sub}>Pending Check-Out</Text>
-            </View>
-            <View>
-              <Text style={s.bigNum}>{logs.length}</Text>
-              <Text style={s.sub}>Total Site Shifts</Text>
-            </View>
-          </View>
-        </Card>
+        {loading ? (
+          <>
+            <SkeletonCard lines={3} />
+            <SkeletonCard lines={3} />
+          </>
+        ) : (
+          <>
+            {/* 1 — Today's Site Headcount Card (Form IX) */}
+            <Card accentColor={COLORS.civicIndigo}>
+              <Text style={s.label}>1. Today&apos;s Site Headcount (Form IX)</Text>
+              <View style={s.statRow}>
+                <View>
+                  <Text style={s.bigNum}>{todayLogs.length}</Text>
+                  <Text style={s.sub}>Checked In Today</Text>
+                </View>
+                <View>
+                  <Text style={s.bigNumAmber}>{pendingCheckouts}</Text>
+                  <Text style={s.sub}>Pending Check-Out</Text>
+                </View>
+                <View>
+                  <Text style={s.bigNum}>{logs.length}</Text>
+                  <Text style={s.sub}>Total Site Shifts</Text>
+                </View>
+              </View>
+            </Card>
 
-        {/* 2 — Pending Approvals & Amber GPS Mismatch Queue */}
-        <Card>
-          <Text style={s.label}>2. Approvals &amp; GPS Mismatch Queue (48h Window)</Text>
-          {pendingQueue.length === 0 ? (
-            <Text style={s.empty}>All shifts reviewed — zero pending alerts.</Text>
-          ) : (
-            pendingQueue.slice(0, 6).map((item) => {
-              const tc = TIER_COLORS[item.verification_tier] ?? TIER_COLORS.SELF_LOGGED;
+            {/* 2 — Mismatch-Only Alert Queue (Fix 4 — zero notification fatigue) */}
+            <Card accentColor={mismatchAlerts.length > 0 ? COLORS.crimson : COLORS.green}>
+              <Text style={s.label}>2. Mismatch &amp; Dispute Alerts</Text>
+              {mismatchAlerts.length === 0 ? (
+                <View style={{ marginTop: 8 }}>
+                  <Pill fg={COLORS.green} bg={COLORS.greenSoft} text="✔ All shifts verified normally — 0 alerts" />
+                </View>
+              ) : (
+                mismatchAlerts.slice(0, 6).map((item) => {
+                  const tc = TIER_COLORS[item.verification_tier] ?? TIER_COLORS.SELF_LOGGED;
               return (
                 <View key={item.id} style={[s.queueItem, item.mismatch_flag === 1 && { borderColor: COLORS.crimson }]}>
                   <View style={s.qTop}>
@@ -192,7 +244,9 @@ export default function ContractorScreen() {
         </Card>
 
         {/* 4 — 1-Tap Compliance Export Shortcut */}
-        <BigButton label="📋 Export Form IX / Form IV / Form XVI" variant="ink" height={56} onPress={() => router.push('/compliance' as never)} />
+        <BigButton label="📋 Export Form IX / Form IV / Form XVI" variant="indigo" height={56} onPress={() => router.push('/compliance' as never)} />
+          </>
+        )}
       </ScrollScreen>
 
       <BottomTabBar

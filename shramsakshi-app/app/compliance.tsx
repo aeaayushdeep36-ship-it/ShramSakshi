@@ -3,7 +3,8 @@ import { StyleSheet, Text, View } from 'react-native';
 import { useFocusEffect, useRouter } from 'expo-router';
 import * as Print from 'expo-print';
 import * as Sharing from 'expo-sharing';
-import { ScrollScreen, H1, Card, BigButton, BottomTabBar } from '@/src/ui/blocks';
+import { CivicHeader } from '@/src/ui/CivicHeader';
+import { ScrollScreen, Card, BigButton, BottomTabBar } from '@/src/ui/blocks';
 import { COLORS } from '@/src/ui/theme';
 import { getDriver } from '@/src/db/appDb';
 import { listAllDeals, listContractorSafeLogs, type ContractorSafeLogRow, type DealRow } from '@/src/db/repository';
@@ -59,8 +60,13 @@ export default function ComplianceScreen() {
 
   return (
     <View style={{ flex: 1, backgroundColor: COLORS.canvas }}>
+      <CivicHeader
+        title="Statutory Registers"
+        subtitle="Code on Wages & OSHWC Central Rules, 2026"
+        rightLabel="⚙"
+        onRightPress={() => router.push('/settings')}
+      />
       <ScrollScreen>
-        <H1 text="Statutory Registers" sub="Code on Wages & OSHWC Central Rules, 2026" />
 
         <Card>
           <Text style={s.title}>Form IX — Attendance-cum-Muster Roll</Text>

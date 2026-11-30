@@ -1,10 +1,13 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
+import { AppState, Image, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import * as Haptics from 'expo-haptics';
 import { useApp } from '@/src/state/appContext';
-import { t, getLanguage, type LanguageCode } from '@/src/i18n';
-import { Screen, H1, Card, BigButton, Pill } from '@/src/ui/blocks';
+import { t, getLanguage } from '@/src/i18n';
+import { CivicHeader } from '@/src/ui/CivicHeader';
+import { Card, BigButton, Pill } from '@/src/ui/blocks';
+import { VoiceOrb } from '@/src/ui/VoiceOrb';
+import { pickAndPersistProfilePhoto } from '@/src/ui/photoHelper';
 import { COLORS, SIZES } from '@/src/ui/theme';
 import {
   initWizard,
@@ -14,23 +17,21 @@ import {
   reviewText,
   type WizardState,
 } from '@/src/onboarding/profileWizard';
+import { MAX_RECORDING_MS, PROCESSING_TIMEOUT_MS, withPttTimeout } from '@/src/state/pttMachine';
 import { processCapture } from '@/src/voice/voiceGateway';
 import { LiveRecognizer, expoVoiceIo, sha256TextExpo, randomUuid } from '@/src/voice/expoVoice';
 import { File, Paths } from 'expo-file-system';
 import { generateRecoveryCode, setActiveProfileId } from '@/src/session/session';
-import { insertProfile } from '@/src/db/repository';
-import type { TranscriptResult } from '@/src/voice/types';
+import { insertProfile, updateProfile } from '@/src/db/repository';
 
 /**
- * Onboarding step 3 (MASTER_PLAN §8.0): minimal profile capture.
- * Voice path = spoken Q&A wizard, zero typed characters. Manual path = big fields.
- * Ends with the one-time recovery code (stored only as SHA-256 hash).
+ * Onboarding step 3: minimal profile capture -> optional Profile Photo -> 12-char recovery code.
  */
 export default function ProfileSetupScreen() {
   const router = useRouter();
   const params = useLocalSearchParams<{ role?: string }>();
   const role = params.role === 'CONTRACTOR' ? 'CONTRACTOR' : 'WORKER';
-  const { lang, driver, kv, reloadProfile, workerConfigured } = useApp();
+  const { lang, driver, kv, reloadProfile, workerConfigured, workerClient } = useApp();
   const ttsLocale = getLanguage(lang).ttsLocale;
 
   const [voiceMode, setVoiceMode] = useState<boolean | null>(null);
@@ -38,41 +39,47 @@ export default function ProfileSetupScreen() {
   const [listening, setListening] = useState(false);
   const [thinking, setThinking] = useState(false);
   const [manual, setManual] = useState({ name: '', trade: '', phone: '' });
+  const [createdProfileId, setCreatedProfileId] = useState<string | null>(null);
+  const [photoUri, setPhotoUri] = useState<string | null>(null);
+  const [photoStepDone, setPhotoStepDone] = useState(false);
   const [recoveryCode, setRecoveryCode] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
+
   const recognizer = useRef<LiveRecognizer | null>(null);
-  /** Dev demo hook: one-shot cache/demo_audio.wav -> real RecognitionService (Judge Demo Simulator seed). */
+  const listeningRef = useRef(false);
+  const watchdogRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const spokenStep = useRef<string>('');
+
   async function consumeDemoAudio(): Promise<string | null> {
     try {
       const flag = new File(Paths.cache, 'demo_audio.flag');
       if (!flag.exists) return null;
-      // Google's RecognitionService runs in a DIFFERENT app — the audio URI must be
-      // in shared storage it can read (app-private cache/ would decode to silence).
-      // One-shot: remove the flag so the same clip is not replayed on the next hold.
       try { flag.delete(); } catch {}
       return 'file:///data/local/tmp/demo_audio.wav';
     } catch {
       return null;
     }
   }
-  const spokenStep = useRef<string>('');
-  /** Ref mirror of `listening` — pressIn/pressOut race with React state batching. */
-  const listeningRef = useRef(false);
 
-  // Read the pending voice-mode choice (set on the opt-in screen).
   useEffect(() => {
     kv.get('pending_voice_mode').then((v) => setVoiceMode(v === '1')).catch(() => setVoiceMode(false));
   }, [kv]);
 
-  // Speak the current question; re-speak on step change.
   useEffect(() => {
-    if (voiceMode !== true) return;
+    if (voiceMode !== true || createdProfileId) return;
     const q = wizardQuestion(wizard);
     if (!q || wizard.step === 'DONE') return;
     if (spokenStep.current === wizard.step + q) return;
     spokenStep.current = wizard.step + q;
     expoVoiceIo.speak(q, ttsLocale).catch(() => {});
-  }, [wizard, voiceMode, ttsLocale]);
+  }, [wizard, voiceMode, ttsLocale, createdProfileId]);
+
+  const clearWatchdog = useCallback(() => {
+    if (watchdogRef.current) {
+      clearTimeout(watchdogRef.current);
+      watchdogRef.current = null;
+    }
+  }, []);
 
   const speakError = useCallback(
     (reason: 'LOW_CONFIDENCE' | 'NO_SPEECH' | 'MIC_DENIED') => {
@@ -81,6 +88,78 @@ export default function ProfileSetupScreen() {
     },
     [lang, ttsLocale],
   );
+
+  const stopCapture = useCallback(async () => {
+    if (!listeningRef.current) return;
+    listeningRef.current = false;
+    clearWatchdog();
+    setListening(false);
+    setThinking(true);
+    const rec = recognizer.current;
+    const locale = getLanguage(lang).asrLocale;
+
+    const guarded = await withPttTimeout(
+      (async () => {
+        const live = await (rec?.stop() ?? Promise.resolve(null));
+        return processCapture({
+          io: expoVoiceIo,
+          config: { workerConfigured },
+          locale,
+          liveResult: live,
+        });
+      })(),
+      PROCESSING_TIMEOUT_MS,
+      () => rec?.destroy(),
+    );
+
+    setThinking(false);
+    if (guarded.timedOut || !guarded.value.ok) {
+      speakError(guarded.timedOut ? 'NO_SPEECH' : (guarded.value.reason ?? 'NO_SPEECH'));
+      return;
+    }
+    setWizard((w) =>
+      wizardReducer(w, { type: 'UTTERANCE', text: guarded.value.transcript, confidence: guarded.value.confidence }),
+    );
+  }, [clearWatchdog, lang, speakError, workerConfigured]);
+
+  const startCapture = useCallback(async () => {
+    if (listeningRef.current) return;
+    if (!recognizer.current) recognizer.current = new LiveRecognizer();
+    const rec = recognizer.current;
+    const locale = getLanguage(lang).asrLocale;
+    expoVoiceIo.stopSpeaking().catch(() => {});
+    const demoUri = __DEV__ ? await consumeDemoAudio() : null;
+    const started = await rec.start(locale, undefined, demoUri ?? undefined).catch(() => false);
+    if (!started) {
+      speakError('NO_SPEECH');
+      return;
+    }
+    listeningRef.current = true;
+    setListening(true);
+    clearWatchdog();
+    watchdogRef.current = setTimeout(() => {
+      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning).catch(() => {});
+      stopCapture().catch(() => {});
+    }, MAX_RECORDING_MS);
+  }, [clearWatchdog, lang, speakError, stopCapture]);
+
+  // AppState + unmount cleanup so mic never gets stuck
+  useEffect(() => {
+    const sub = AppState.addEventListener('change', (nextState) => {
+      if (nextState !== 'active' && (listeningRef.current || thinking)) {
+        listeningRef.current = false;
+        clearWatchdog();
+        recognizer.current?.destroy();
+        setListening(false);
+        setThinking(false);
+      }
+    });
+    return () => {
+      sub.remove();
+      clearWatchdog();
+      recognizer.current?.destroy();
+    };
+  }, [clearWatchdog, thinking]);
 
   const createProfile = useCallback(
     async (fields: { name: string; trade: string; phone: string | null }) => {
@@ -102,13 +181,8 @@ export default function ProfileSetupScreen() {
         await setActiveProfileId(kv, id);
         await kv.del('pending_voice_mode');
         await reloadProfile();
+        setCreatedProfileId(id);
         setRecoveryCode(code);
-        expoVoiceIo
-          .speak(
-            `Rikavari kod: ${code.replace(/-/g, ' ').split('').join(' ')}. Isse likh lein ya screenshot lein.`,
-            'hi-IN',
-          )
-          .catch(() => {});
       } finally {
         setCreating(false);
       }
@@ -116,41 +190,30 @@ export default function ProfileSetupScreen() {
     [driver, kv, lang, reloadProfile, role, voiceMode],
   );
 
-  const capture = useCallback(async () => {
-    if (!recognizer.current) recognizer.current = new LiveRecognizer();
-    const rec = recognizer.current;
-    const locale = getLanguage(lang).asrLocale;
-    if (listeningRef.current) {
-      listeningRef.current = false;
-      setListening(false);
-      setThinking(true);
-      const live: TranscriptResult | null = await rec.stop();
-      const outcome = await processCapture({
-        io: expoVoiceIo,
-        config: { workerConfigured },
-        locale,
-        liveResult: live,
-      });
-      setThinking(false);
-      if (!outcome.ok) {
-        speakError(outcome.reason ?? 'NO_SPEECH');
-        return;
+  const handlePhotoPick = useCallback(
+    async (source: 'camera' | 'gallery') => {
+      if (!createdProfileId) return;
+      const uri = await pickAndPersistProfilePhoto({ source, profileId: createdProfileId, workerClient });
+      if (uri) {
+        setPhotoUri(uri);
+        await updateProfile(driver, createdProfileId, { photo_uri: uri });
+        await reloadProfile();
       }
-      setWizard((w) => wizardReducer(w, { type: 'UTTERANCE', text: outcome.transcript, confidence: outcome.confidence }));
-      return;
+    },
+    [createdProfileId, driver, reloadProfile, workerClient],
+  );
+
+  const finishPhotoStep = useCallback(() => {
+    setPhotoStepDone(true);
+    if (recoveryCode) {
+      expoVoiceIo
+        .speak(
+          `Rikavari kod: ${recoveryCode.replace(/-/g, ' ').split('').join(' ')}. Isse likh lein ya screenshot lein.`,
+          'hi-IN',
+        )
+        .catch(() => {});
     }
-    expoVoiceIo.stopSpeaking().catch(() => {});
-    const demoUri = __DEV__ ? await consumeDemoAudio() : null;
-    const started = await rec.start(locale, undefined, demoUri ?? undefined);
-    console.log("WIZDBG start=", started, locale);
-    if (!started) {
-      speakError('NO_SPEECH');
-      return;
-    }
-    listeningRef.current = true;
-    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
-    setListening(true);
-  }, [lang, speakError, workerConfigured]);
+  }, [recoveryCode]);
 
   const manualSave = useCallback(async () => {
     const name = manual.name.trim();
@@ -158,51 +221,99 @@ export default function ProfileSetupScreen() {
     await createProfile({ name, trade: manual.trade.trim() || 'helper', phone: manual.phone.trim() || null });
   }, [createProfile, manual]);
 
-  // ---- one-time recovery code shown after creation --------------------------
-  if (recoveryCode) {
+  // ---- Step 3b: Profile Photo Capture (after basic details, before recovery code) ----
+  if (createdProfileId && !photoStepDone) {
     return (
-      <Screen>
-        <H1 text={t(lang, 'recovery_title')} sub={t(lang, 'recovery_note')} />
-        <Card>
-          <Text style={styles.code}>{recoveryCode}</Text>
-          <Text style={styles.codeNote}>{t(lang, 'recovery_note')}</Text>
-        </Card>
-        <BigButton
-          label={t(lang, 'continue')}
-          variant="green"
-          onPress={() => router.replace(role === 'CONTRACTOR' ? '/contractor' : '/')}
+      <View style={styles.root}>
+        <CivicHeader
+          title="ShramSakshi · Photo"
+          subtitle="अपनी फ़ोटो लें या अपलोड करें / Add Your Photo"
         />
-      </Screen>
+        <ScrollView contentContainerStyle={styles.body}>
+          <Card style={styles.photoCard} accentColor={COLORS.amber}>
+            <Text style={styles.photoTitle}>अपनी फ़ोटो लें या अपलोड करें / Add Your Photo (Optional)</Text>
+            <Text style={styles.photoSub}>
+              Appears on your 90-Day BOCW Dossier &amp; Form XVI Wage Slip.
+            </Text>
+            {photoUri ? (
+              <Image source={{ uri: photoUri }} style={styles.avatarPreview} />
+            ) : (
+              <View style={styles.avatarPlaceholder}>
+                <Text style={{ fontSize: 42 }}>👤</Text>
+              </View>
+            )}
+          </Card>
+
+          <View style={styles.actions}>
+            <BigButton label="📷 Take Selfie / फ़ोटो लें" variant="amber" onPress={() => handlePhotoPick('camera').catch(() => {})} />
+            <BigButton label="🖼 Choose from Gallery / गैलरी" variant="indigo" onPress={() => handlePhotoPick('gallery').catch(() => {})} />
+            <BigButton
+              label={photoUri ? `✔ ${t(lang, 'continue')}` : 'Skip / छोड़ें →'}
+              variant={photoUri ? 'green' : 'slate'}
+              onPress={finishPhotoStep}
+            />
+          </View>
+        </ScrollView>
+      </View>
+    );
+  }
+
+  // ---- Step 3c: One-time recovery code shown after photo step ----------------
+  if (recoveryCode && photoStepDone) {
+    return (
+      <View style={styles.root}>
+        <CivicHeader title={t(lang, 'recovery_title')} subtitle="Save This 12-Character Code" />
+        <ScrollView contentContainerStyle={styles.body}>
+          <Card accentColor={COLORS.green}>
+            <Text style={styles.code}>{recoveryCode}</Text>
+            <Text style={styles.codeNote}>{t(lang, 'recovery_note')}</Text>
+          </Card>
+          <BigButton
+            label={t(lang, 'continue')}
+            variant="green"
+            onPress={() => router.replace(role === 'CONTRACTOR' ? '/contractor' : '/')}
+          />
+        </ScrollView>
+      </View>
     );
   }
 
   if (voiceMode === null || creating) {
     return (
-      <Screen>
-        <H1 text="…" />
-      </Screen>
+      <View style={styles.root}>
+        <CivicHeader title="ShramSakshi · Setup" subtitle="Preparing profile…" />
+        <View style={styles.center}>
+          <Text style={styles.thinking}>…</Text>
+        </View>
+      </View>
     );
   }
 
-  // ---- manual path ----------------------------------------------------------
+  // ---- Manual path ----------------------------------------------------------
   if (voiceMode === false) {
     return (
-      <Screen>
-        <H1 text={role === 'CONTRACTOR' ? t(lang, 'role_contractor') : t(lang, 'role_worker')} />
-        <Card>
-          <Text style={styles.fieldLabel}>{t(lang, 'ask_name')}</Text>
-          <TextInput style={styles.input} value={manual.name} onChangeText={(v) => setManual((m) => ({ ...m, name: v }))} />
-          <Text style={styles.fieldLabel}>{t(lang, 'ask_trade')}</Text>
-          <TextInput style={styles.input} value={manual.trade} onChangeText={(v) => setManual((m) => ({ ...m, trade: v }))} />
-          <Text style={styles.fieldLabel}>{t(lang, 'ask_phone')}</Text>
-          <TextInput style={styles.input} keyboardType="phone-pad" value={manual.phone} onChangeText={(v) => setManual((m) => ({ ...m, phone: v }))} />
-        </Card>
-        <BigButton label={t(lang, 'confirm')} variant="green" onPress={manualSave} disabled={!manual.name.trim()} />
-      </Screen>
+      <View style={styles.root}>
+        <CivicHeader
+          title={role === 'CONTRACTOR' ? t(lang, 'role_contractor') : t(lang, 'role_worker')}
+          subtitle="Profile Details"
+          onBack={() => router.back()}
+        />
+        <ScrollView contentContainerStyle={styles.body}>
+          <Card accentColor={COLORS.civicIndigo}>
+            <Text style={styles.fieldLabel}>{t(lang, 'ask_name')}</Text>
+            <TextInput style={styles.input} value={manual.name} onChangeText={(v) => setManual((m) => ({ ...m, name: v }))} />
+            <Text style={styles.fieldLabel}>{t(lang, 'ask_trade')}</Text>
+            <TextInput style={styles.input} value={manual.trade} onChangeText={(v) => setManual((m) => ({ ...m, trade: v }))} />
+            <Text style={styles.fieldLabel}>{t(lang, 'ask_phone')}</Text>
+            <TextInput style={styles.input} keyboardType="phone-pad" value={manual.phone} onChangeText={(v) => setManual((m) => ({ ...m, phone: v }))} />
+          </Card>
+          <BigButton label={t(lang, 'confirm')} variant="green" onPress={manualSave} disabled={!manual.name.trim()} />
+        </ScrollView>
+      </View>
     );
   }
 
-  // ---- voice wizard path ----------------------------------------------------
+  // ---- Voice wizard path ----------------------------------------------------
   const errorText =
     wizard.error === 'LOW_CONFIDENCE'
       ? t(lang, 'err_low_confidence')
@@ -211,70 +322,87 @@ export default function ProfileSetupScreen() {
         : null;
 
   return (
-    <Screen>
-      <H1 text={wizardQuestion(wizard)} />
-      {wizard.lastHeard ? <Pill fg={COLORS.slate} bg={COLORS.slateSoft} text={`“${wizard.lastHeard}”`} /> : null}
-      {errorText ? <Text style={styles.error}>{errorText}</Text> : null}
+    <View style={styles.root}>
+      <CivicHeader
+        title={role === 'CONTRACTOR' ? t(lang, 'role_contractor') : t(lang, 'role_worker')}
+        subtitle="Voice Profile Setup"
+        onBack={() => router.back()}
+      />
+      <ScrollView contentContainerStyle={styles.body}>
+        <Card accentColor={COLORS.amber}>
+          <Text style={styles.question}>{wizardQuestion(wizard)}</Text>
+          {wizard.lastHeard ? (
+            <View style={{ marginTop: 8 }}>
+              <Pill fg={COLORS.slate} bg={COLORS.slateSoft} text={`“${wizard.lastHeard}”`} />
+            </View>
+          ) : null}
+          {errorText ? <Text style={styles.error}>{errorText}</Text> : null}
+        </Card>
 
-      <View style={styles.center}>
-        <Pressable
-          accessibilityRole="button"
-          onPressIn={capture}
-          onPressOut={capture}
-          style={({ pressed }) => [
-            styles.mic,
-            listening && styles.micActive,
-            pressed && !listening && { opacity: 0.9 },
-          ]}
-        >
-          <Text style={styles.micIcon}>{listening ? '⏺' : '🎙'}</Text>
-          <Text style={styles.micLabel}>{listening ? t(lang, 'listening') : t(lang, 'hold_to_speak')}</Text>
-        </Pressable>
-        {thinking ? <Text style={styles.thinking}>{t(lang, 'thinking')}</Text> : null}
-      </View>
-
-      {wizard.step === 'REVIEW' ? (
-        <View style={styles.actions}>
-          <Text style={styles.review}>{reviewText(wizard)}</Text>
-          <BigButton label={`✔ ${t(lang, 'confirm')}`} variant="green" onPress={() => {
-            const result = wizardResult(wizard);
-            if (result) createProfile(result);
-          }} />
-          <BigButton label={`✖ ${t(lang, 'retry')}`} variant="crimson" onPress={() => setWizard((w) => wizardReducer(w, { type: 'RETRY_ALL' }))} />
+        <View style={styles.center}>
+          <VoiceOrb
+            mode={listening ? 'RECORDING' : thinking ? 'PROCESSING' : 'IDLE'}
+            idleLabel={t(lang, 'hold_to_speak')}
+            processingLabel={t(lang, 'thinking')}
+            onStart={() => { startCapture().catch(() => {}); }}
+            onStop={() => { stopCapture().catch(() => {}); }}
+          />
         </View>
-      ) : null}
-    </Screen>
+
+        {wizard.step === 'REVIEW' ? (
+          <Card accentColor={COLORS.green} style={{ gap: 12 }}>
+            <Text style={styles.review}>{reviewText(wizard)}</Text>
+            <BigButton
+              label={`✔ ${t(lang, 'confirm')}`}
+              variant="green"
+              onPress={() => {
+                const result = wizardResult(wizard);
+                if (result) createProfile(result);
+              }}
+            />
+            <BigButton
+              label={`✖ ${t(lang, 'retry')}`}
+              variant="crimson"
+              onPress={() => setWizard((w) => wizardReducer(w, { type: 'RETRY_ALL' }))}
+            />
+          </Card>
+        ) : null}
+      </ScrollView>
+    </View>
   );
 }
 
 const styles = StyleSheet.create({
-  center: { alignItems: 'center', paddingVertical: 16, gap: 12 },
-  mic: {
-    width: SIZES.ptt,
-    height: SIZES.ptt,
-    borderRadius: SIZES.ptt / 2,
-    backgroundColor: COLORS.amber,
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 2,
-  },
-  micActive: { backgroundColor: COLORS.crimson, transform: [{ scale: 1.06 }] },
-  micIcon: { fontSize: 40 },
-  micLabel: { color: '#FFF', fontSize: 12, fontWeight: '800' },
+  root: { flex: 1, backgroundColor: COLORS.canvas },
+  body: { padding: SIZES.space, gap: 14, paddingBottom: 40 },
+  center: { alignItems: 'center', paddingVertical: 14, gap: 12 },
+  question: { fontSize: 22, fontWeight: '900', color: COLORS.ink },
   thinking: { fontSize: 16, color: COLORS.slate, fontWeight: '700' },
-  error: { color: COLORS.crimson, fontWeight: '800', fontSize: 16 },
-  actions: { gap: 12, marginTop: 'auto' },
-  review: { fontSize: 20, fontWeight: '800', color: COLORS.ink },
-  fieldLabel: { fontSize: 16, fontWeight: '800', color: COLORS.ink, marginBottom: 6, marginTop: 12 },
+  error: { color: COLORS.crimson, fontWeight: '800', fontSize: 15, marginTop: 8 },
+  actions: { gap: 12 },
+  review: { fontSize: 19, fontWeight: '800', color: COLORS.ink },
+  fieldLabel: { fontSize: 15, fontWeight: '800', color: COLORS.ink, marginBottom: 6, marginTop: 10 },
   input: {
-    borderWidth: 2,
+    borderWidth: 1.5,
     borderColor: COLORS.border,
     borderRadius: SIZES.radius,
     backgroundColor: COLORS.canvas,
-    fontSize: 22,
-    padding: 14,
+    fontSize: 20,
+    padding: 12,
     color: COLORS.ink,
   },
-  code: { fontSize: 34, fontWeight: '900', letterSpacing: 2, color: COLORS.ink, textAlign: 'center' },
+  code: { fontSize: 32, fontWeight: '900', letterSpacing: 2, color: COLORS.ink, textAlign: 'center' },
   codeNote: { fontSize: 14, color: COLORS.slate, marginTop: 10, textAlign: 'center' },
+  photoCard: { alignItems: 'center', gap: 10 },
+  photoTitle: { fontSize: 19, fontWeight: '900', color: COLORS.ink, textAlign: 'center' },
+  photoSub: { fontSize: 13, fontWeight: '600', color: COLORS.slate, textAlign: 'center' },
+  avatarPreview: { width: 124, height: 124, borderRadius: 62, borderWidth: 3, borderColor: COLORS.amber },
+  avatarPlaceholder: {
+    width: 124,
+    height: 124,
+    borderRadius: 62,
+    backgroundColor: COLORS.slateSoft,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
 });

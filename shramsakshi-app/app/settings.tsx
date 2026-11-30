@@ -1,9 +1,11 @@
 import { useCallback, useEffect, useState } from 'react';
-import { Pressable, StyleSheet, Switch, Text, TextInput, View } from 'react-native';
+import { Image, Pressable, StyleSheet, Switch, Text, TextInput, View } from 'react-native';
 import { useRouter } from 'expo-router';
 import { useApp } from '@/src/state/appContext';
 import { t, LANGUAGES, type LanguageCode } from '@/src/i18n';
-import { ScrollScreen, H1, Card, BigButton, Pill } from '@/src/ui/blocks';
+import { CivicHeader } from '@/src/ui/CivicHeader';
+import { pickAndPersistProfilePhoto } from '@/src/ui/photoHelper';
+import { ScrollScreen, Card, BigButton, Pill } from '@/src/ui/blocks';
 import { COLORS } from '@/src/ui/theme';
 import {
   updateProfile,
@@ -36,6 +38,7 @@ export default function SettingsScreen() {
   const [saved, setSaved] = useState(false);
   const [demoMsg, setDemoMsg] = useState<string | null>(null);
   const [unsyncedCount, setUnsyncedCount] = useState(0);
+  const [photoUri, setPhotoUri] = useState<string | null>(null);
 
   useEffect(() => {
     setUrlInput(workerUrl);
@@ -47,6 +50,7 @@ export default function SettingsScreen() {
       .then((all) => {
         const me = all.find((p) => p.id === profile.id);
         if (me) {
+          setPhotoUri(me.photo_uri ?? null);
           setKit({
             dob: me.dob ?? '',
             gender: me.gender ?? '',
@@ -286,14 +290,39 @@ export default function SettingsScreen() {
 
   if (!profile) return null;
 
+  const updatePhoto = async (source: 'camera' | 'gallery') => {
+    const uri = await pickAndPersistProfilePhoto({ source, profileId: profile.id, workerClient });
+    if (uri) {
+      setPhotoUri(uri);
+      await updateProfile(driver, profile.id, { photo_uri: uri });
+      await reloadProfile();
+    }
+  };
+
   return (
-    <ScrollScreen>
-      <View style={s.topRow}>
-        <H1 text={t(lang, 'settings_title')} sub={`${profile.name} · ${profile.role}`} />
-        <Pressable onPress={() => router.back()}>
-          <Text style={s.back}>← Back</Text>
-        </Pressable>
-      </View>
+    <View style={{ flex: 1, backgroundColor: COLORS.canvas }}>
+      <CivicHeader
+        title={t(lang, 'settings_title')}
+        subtitle={`${profile.name} · ${profile.role}`}
+        onBack={() => router.back()}
+      />
+      <ScrollScreen>
+      <Card accentColor={COLORS.amber}>
+        <Text style={s.sectionLabel}>Profile Photo / फ़ोटो</Text>
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12, marginBottom: 10 }}>
+          {photoUri ? (
+            <Image source={{ uri: photoUri }} style={{ width: 58, height: 58, borderRadius: 29, borderWidth: 2, borderColor: COLORS.amber }} />
+          ) : (
+            <View style={{ width: 58, height: 58, borderRadius: 29, backgroundColor: COLORS.slateSoft, alignItems: 'center', justifyContent: 'center' }}>
+              <Text style={{ fontSize: 26 }}>👤</Text>
+            </View>
+          )}
+          <View style={{ flex: 1, gap: 8 }}>
+            <BigButton label="📷 Take Selfie" variant="amber" height={44} onPress={() => updatePhoto('camera').catch(() => {})} />
+            <BigButton label="🖼 Gallery" variant="indigo" height={44} onPress={() => updatePhoto('gallery').catch(() => {})} />
+          </View>
+        </View>
+      </Card>
 
       <Card>
         <View style={s.row}>
@@ -386,7 +415,8 @@ export default function SettingsScreen() {
       </Card>
 
       <BigButton label="Sign out / निकलें" variant="crimson" height={54} onPress={() => signOut().catch(() => {})} />
-    </ScrollScreen>
+      </ScrollScreen>
+    </View>
   );
 }
 

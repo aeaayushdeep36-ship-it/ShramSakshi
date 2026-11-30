@@ -172,11 +172,14 @@ export class LiveRecognizer {
     } catch {
       // stop() can race with recognizer finishing; buffered results are kept.
     }
-    for (let i = 0; i < 30 && (!this.gotFinal || this.audioUri === null); i++) {
-      await new Promise((r) => setTimeout(r, 50));
+    try {
+      for (let i = 0; i < 30 && (!this.gotFinal || this.audioUri === null); i++) {
+        await new Promise((r) => setTimeout(r, 50));
+      }
+    } finally {
+      this.accepting = false;
+      this.detach();
     }
-    this.accepting = false;
-    this.detach();
     if (this.finalText === null) return null;
     return { text: this.finalText, confidence: this.confidence, source: 'LIVE' };
   }

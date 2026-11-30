@@ -6,7 +6,9 @@ import * as Sharing from 'expo-sharing';
 import * as FileSystem from 'expo-file-system/legacy';
 import { useApp } from '@/src/state/appContext';
 import { t } from '@/src/i18n';
-import { ScrollScreen, H1, Card, BigButton, Pill, BottomTabBar } from '@/src/ui/blocks';
+import { CivicHeader } from '@/src/ui/CivicHeader';
+import { SkeletonCard } from '@/src/ui/Skeleton';
+import { ScrollScreen, Card, BigButton, Pill, BottomTabBar } from '@/src/ui/blocks';
 import { COLORS } from '@/src/ui/theme';
 import { expoSha256, getDriver } from '@/src/db/appDb';
 import { auditStoredChain, listDeals, listLogs, listProfiles, listSettlements, type DailyLogRow, type DealRow } from '@/src/db/repository';
@@ -28,10 +30,11 @@ export default function OfficerReportScreen() {
   const [logs, setLogs] = useState<DailyLogRow[]>([]);
   const [summary, setSummary] = useState<LedgerSummary | null>(null);
   const [audit, setAudit] = useState<AuditResult | null>(null);
-  const [kit, setKit] = useState<{ homeState: string | null; bankAccount: string | null; bankIfsc: string | null }>({
+  const [kit, setKit] = useState<{ homeState: string | null; bankAccount: string | null; bankIfsc: string | null; photoDataUri: string | null }>({
     homeState: null,
     bankAccount: null,
     bankIfsc: null,
+    photoDataUri: null,
   });
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
 
@@ -50,7 +53,18 @@ export default function OfficerReportScreen() {
     setSummary(computeLedger(d, l, st, { includeSelfLogged: true }));
     setAudit(au);
     const me = profiles.find((p) => p.id === profile.id);
-    if (me) setKit({ homeState: me.home_state, bankAccount: me.bank_account, bankIfsc: me.bank_ifsc });
+    if (me) {
+      let photoDataUri: string | null = null;
+      if (me.photo_uri) {
+        try {
+          const b64 = await FileSystem.readAsStringAsync(me.photo_uri, { encoding: FileSystem.EncodingType.Base64 });
+          if (b64) photoDataUri = `data:image/jpeg;base64,${b64}`;
+        } catch {
+          photoDataUri = null;
+        }
+      }
+      setKit({ homeState: me.home_state, bankAccount: me.bank_account, bankIfsc: me.bank_ifsc, photoDataUri });
+    }
   }, [profile]);
 
   useFocusEffect(
@@ -65,6 +79,7 @@ export default function OfficerReportScreen() {
       workerName: profile.name,
       workerTrade: profile.trade,
       workerPhone: profile.phone,
+      workerPhotoDataUri: kit.photoDataUri,
       homeState: kit.homeState,
       bankAccount: kit.bankAccount,
       bankIfsc: kit.bankIfsc,
@@ -114,13 +129,22 @@ export default function OfficerReportScreen() {
 
   return (
     <View style={{ flex: 1, backgroundColor: COLORS.canvas }}>
+      <CivicHeader
+        title={t(lang, 'report_tab')}
+        subtitle="BSA §63(4) Evidence Vault & 90-Day BOCW"
+        rightLabel={`⚙ ${t(lang, 'settings_title')}`}
+        onRightPress={() => router.push('/settings')}
+      />
       <ScrollScreen>
-        <H1 text={t(lang, 'report_tab')} sub="BSA §63(4) Evidence Vault & 90-Day BOCW Dossier" />
-
         {/* Live Cryptographic Chain Audit Card */}
-        <Card style={audit && !audit.intact ? { borderColor: COLORS.crimson, borderWidth: 2 } : { borderColor: COLORS.green }}>
-          <Text style={s.label}>SHA-256 Hash-Chain Integrity Audit</Text>
-          {audit ? (
+        {!audit ? (
+          <SkeletonCard lines={3} />
+        ) : (
+          <Card
+            accentColor={audit.intact ? COLORS.green : COLORS.crimson}
+            style={!audit.intact ? { borderColor: COLORS.crimson, borderWidth: 2 } : { borderColor: COLORS.green }}
+          >
+            <Text style={s.label}>SHA-256 Hash-Chain Integrity Audit</Text>
             <View style={{ marginTop: 8, gap: 6 }}>
               <Pill
                 fg={audit.intact ? COLORS.green : COLORS.crimson}
@@ -133,14 +157,14 @@ export default function OfficerReportScreen() {
                 </Text>
               ) : null}
             </View>
-          ) : (
-            <Text style={s.sub}>Checking chain…</Text>
-          )}
-        </Card>
+          </Card>
+        )}
 
         {/* Bilingual Ledger Summary */}
-        {summary ? (
-          <Card>
+        {!summary ? (
+          <SkeletonCard lines={4} />
+        ) : (
+          <Card accentColor={COLORS.civicIndigo}>
             <Text style={s.label}>Wage Claim Summary / मज़दूरी सारांश</Text>
             <View style={s.kvRow}><Text style={s.k}>Total Earned</Text><Text style={s.v}>₹{summary.earned.toLocaleString('en-IN')}</Text></View>
             <View style={s.kvRow}><Text style={s.k}>Confirmed Kharchi</Text><Text style={s.v}>-₹{summary.confirmedKharchi.toLocaleString('en-IN')}</Text></View>
@@ -157,7 +181,7 @@ export default function OfficerReportScreen() {
               <Text style={s.v}>{summary.bocwDays} / 90 days</Text>
             </View>
           </Card>
-        ) : null}
+        )}
 
         {/* 1-Tap Export Buttons */}
         <BigButton label="📄 Share Bilingual BSA §63(4) PDF (WhatsApp)" variant="green" height={60} onPress={() => sharePdf().catch(() => {})} />

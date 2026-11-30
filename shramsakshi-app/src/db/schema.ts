@@ -54,7 +54,9 @@ export const SCHEMA_DDL: readonly string[] = [
     audio_sha256 TEXT,
     created_at TEXT NOT NULL,
     server_receipt_at TEXT,
-    server_receipt_sig TEXT
+    server_receipt_sig TEXT,
+    contractor_ack_status TEXT NOT NULL DEFAULT 'PENDING',
+    contractor_ack_at TEXT
   )`,
   `CREATE TABLE IF NOT EXISTS daily_logs (
     id TEXT PRIMARY KEY,
@@ -118,10 +120,21 @@ export const SCHEMA_DDL: readonly string[] = [
   )`,
 ];
 
-/** Runs every DDL statement; idempotent (IF NOT EXISTS throughout). */
+/** Runs every DDL statement; idempotent (IF NOT EXISTS + safe ALTER migrations). */
 export function migrateSync(db: { exec(sql: string): unknown }): void {
   db.exec('PRAGMA foreign_keys = ON');
   for (const ddl of SCHEMA_DDL) {
     db.exec(ddl);
+  }
+  const safeAlters = [
+    `ALTER TABLE job_deals ADD COLUMN contractor_ack_status TEXT NOT NULL DEFAULT 'PENDING'`,
+    `ALTER TABLE job_deals ADD COLUMN contractor_ack_at TEXT`,
+  ];
+  for (const sql of safeAlters) {
+    try {
+      db.exec(sql);
+    } catch {
+      // Column already exists on newer databases.
+    }
   }
 }

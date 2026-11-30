@@ -17,6 +17,31 @@ import type { GeoPoint } from '../engine/geofenceVerifier';
 
 export type PttPhase = 'IDLE' | 'RECORDING' | 'PROCESSING' | 'FOLLOWUP' | 'CONFIRM' | 'SAVING' | 'SAVED' | 'ERROR' | 'EDITING';
 
+export const MAX_RECORDING_MS = 15_000;
+export const PROCESSING_TIMEOUT_MS = 6_000;
+
+/** Races an async PTT operation against a hard timeout so UI never hangs indefinitely. */
+export async function withPttTimeout<T>(
+  promise: Promise<T>,
+  timeoutMs: number,
+  onTimeout?: () => void,
+): Promise<{ timedOut: false; value: T } | { timedOut: true }> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      promise.then((value) => ({ timedOut: false as const, value })),
+      new Promise<{ timedOut: true }>((resolve) => {
+        timer = setTimeout(() => {
+          onTimeout?.();
+          resolve({ timedOut: true });
+        }, timeoutMs);
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
 export interface PttState {
   phase: PttPhase;
   /** GPS snapshot taken at PRESS (dual-anchor point #1). */

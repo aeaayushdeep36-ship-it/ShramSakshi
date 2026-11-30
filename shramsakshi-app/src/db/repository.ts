@@ -111,6 +111,8 @@ export interface DealRow extends DealLike {
   created_at: string;
   server_receipt_at: string | null;
   server_receipt_sig: string | null;
+  contractor_ack_status?: 'PENDING' | 'ACCEPTED' | 'DECLINED' | 'PRIVATE_ONLY';
+  contractor_ack_at?: string | null;
 }
 
 export class DuplicateDayError extends Error {
@@ -301,13 +303,62 @@ export async function insertDeal(
   await db.run(
     `INSERT INTO job_deals (
       id, profile_id, contractor_name, contractor_phone, site_name, site_lat, site_lon,
-      site_radius_m, daily_rate, overtime_rate, payout_cycle, audio_uri, audio_sha256, created_at
-    ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+      site_radius_m, daily_rate, overtime_rate, payout_cycle, audio_uri, audio_sha256,
+      created_at, contractor_ack_status, contractor_ack_at
+    ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
     [
       deal.id, deal.profile_id, deal.contractor_name, deal.contractor_phone ?? null, deal.site_name,
       deal.site_lat, deal.site_lon, deal.site_radius_m, deal.daily_rate, deal.overtime_rate,
       deal.payout_cycle, deal.audio_uri ?? null, deal.audio_sha256 ?? null, deal.created_at,
+      deal.contractor_ack_status ?? 'PENDING', deal.contractor_ack_at ?? null,
     ],
+  );
+}
+
+export async function acknowledgeDeal(
+  db: SqlDriver,
+  dealId: string,
+  status: 'ACCEPTED' | 'DECLINED',
+  nowIso: string,
+): Promise<void> {
+  await db.run(
+    `UPDATE job_deals SET contractor_ack_status = ?, contractor_ack_at = ? WHERE id = ?`,
+    [status, nowIso, dealId],
+  );
+}
+
+export interface PendingDealAckRow {
+  id: string;
+  profile_id: string;
+  worker_name: string;
+  worker_trade: string | null;
+  worker_photo_uri: string | null;
+  contractor_name: string;
+  site_name: string;
+  daily_rate: number;
+  overtime_rate: number;
+  contractor_ack_status: string;
+  created_at: string;
+}
+
+export async function listPendingDealAcks(db: SqlDriver): Promise<PendingDealAckRow[]> {
+  return db.all<PendingDealAckRow>(
+    `SELECT
+      d.id,
+      d.profile_id,
+      COALESCE(p.name, 'Worker') AS worker_name,
+      p.trade AS worker_trade,
+      p.photo_uri AS worker_photo_uri,
+      d.contractor_name,
+      d.site_name,
+      d.daily_rate,
+      d.overtime_rate,
+      d.contractor_ack_status,
+      d.created_at
+    FROM job_deals d
+    LEFT JOIN profiles p ON p.id = d.profile_id
+    WHERE d.contractor_ack_status = 'PENDING'
+    ORDER BY d.created_at DESC`,
   );
 }
 
@@ -370,6 +421,49 @@ export async function listContractorSafeLogs(db: SqlDriver, dealId?: string): Pr
   `;
   if (dealId) {
     return db.all<ContractorSafeLogRow>(`${baseSql} WHERE l.deal_id = ? ORDER BY l.work_date DESC, l.rowid DESC`, [dealId]);
+  }
+  return db.all<ContractorSafeLogRow>(`${baseSql} ORDER BY l.work_date DESC, l.rowid DESC`);
+}
+
+/**
+ * Mismatch-Only Contractor Alert filter (Fix 4 — zero notification fatigue):
+ * Only returns entries with MISMATCH_FLAGGED / FLAGGED / unconfirmed contractor kharchi.
+ */
+export async function listContractorMismatchAlerts(
+  db: SqlDriver,
+  dealId?: string,
+): Promise<ContractorSafeLogRow[]> {
+  const mismatchWhere = `(l.mismatch_flag = 1 OR l.contractor_review_status = 'FLAGGED' OR (l.kharchi_source = 'CONTRACTOR' AND l.kharchi_confirmed = 0))`;
+  const baseSql = `
+    SELECT
+      l.id,
+      COALESCE(p.name, 'Worker') AS worker_name,
+      p.trade AS worker_trade,
+      l.deal_id,
+      d.site_name,
+      d.contractor_name,
+      l.work_date,
+      l.checkin_at,
+      l.checkout_at,
+      l.spoken_hours,
+      l.geofence_mins,
+      l.half_day,
+      l.overtime_hours,
+      l.kharchi_amount,
+      l.kharchi_source,
+      l.kharchi_confirmed,
+      l.net_earned,
+      l.verification_tier,
+      l.mismatch_flag,
+      l.contractor_review_status,
+      l.contractor_reviewed_at
+    FROM daily_logs l
+    JOIN job_deals d ON d.id = l.deal_id
+    LEFT JOIN profiles p ON p.id = l.profile_id
+    WHERE ${mismatchWhere}
+  `;
+  if (dealId) {
+    return db.all<ContractorSafeLogRow>(`${baseSql} AND l.deal_id = ? ORDER BY l.work_date DESC, l.rowid DESC`, [dealId]);
   }
   return db.all<ContractorSafeLogRow>(`${baseSql} ORDER BY l.work_date DESC, l.rowid DESC`);
 }
